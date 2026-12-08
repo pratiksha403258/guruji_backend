@@ -1,0 +1,34 @@
+import http from 'http';
+import { app } from './app.js';
+import { env } from './config/env.js';
+import { connectDB, disconnectDB } from './config/db.js';
+import { startSlotReleaseJob } from './jobs/slotRelease.job.js';
+
+async function bootstrap() {
+  await connectDB();
+  const stopJob = startSlotReleaseJob();
+
+  const server = http.createServer(app);
+  server.listen(env.PORT, () => {
+    console.log(`Server running on http://localhost:${env.PORT}${env.API_PREFIX}  [${env.NODE_ENV}]`);
+    console.log(`OTP: ${env.OTP_MODE}${env.OTP_MODE === 'static' ? ` (fixed OTP ${env.STATIC_OTP})` : ''} | Payments: ${env.PAYMENT_MODE}`);
+  });
+
+  let closing = false;
+  const shutdown = async (signal) => {
+    if (closing) return;
+    closing = true;
+    console.log(`\n${signal} received, shutting down...`);
+    stopJob();
+    server.close(async () => {
+      await disconnectDB();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10000).unref(); 
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('unhandledRejection', (err) => console.error('unhandledRejection', err));
+}
+
+bootstrap();
