@@ -1,0 +1,409 @@
+// import mongoose from 'mongoose';
+// import { Subscription, SUBSCRIPTION_STATUS as SS } from '../models/Subscription.model.js';
+// import { GurujiProfile } from '../models/GurujiProfile.model.js';
+// import { ApiError } from '../utils/ApiError.js';
+// import { env } from '../config/env.js';
+// import { KYC_STATUS } from '../config/constants.js';
+// import { getPagination, paged } from '../utils/pagination.js';
+// import { getSettings } from './settings.service.js';
+// import * as payments from './payment.service.js';
+// import { notify } from './notification.service.js';
+
+// const DAY = 86400000;
+// const daysLeft = (date, now) => (date && date > now ? Math.ceil((date - now) / DAY) : 0);
+
+// const serialize = (s) => ({
+//   id: s._id,
+//   plan: s.plan,
+//   status: s.status,
+//   starts_at: s.starts_at,
+//   expires_at: s.expires_at,
+//   paid_at: s.payment?.paid_at ?? null,
+//   created_at: s.createdAt,
+// });
+
+// // ---------------------------------------------------------------- read
+// /** Everything the Guruji's "My plan" screen needs */
+// export async function getMySubscription(userId) {
+//   const now = new Date();
+//   const [profile, settings, history] = await Promise.all([
+//     GurujiProfile.findOne({ user_id: userId }).lean(),
+//     getSettings(),
+//     Subscription.find({ guruji_id: userId, status: SS.PAID }).sort({ createdAt: -1 }).limit(10).lean(),
+//   ]);
+
+//   const verified = profile?.kyc_status === KYC_STATUS.VERIFIED;
+//   const trialActive = !!profile?.trial_ends_at && profile.trial_ends_at > now;
+//   const planActive = !!profile?.subscription_expires_at && profile.subscription_expires_at > now;
+
+//   return {
+//     subscription_required: settings.is_subscription_enabled,
+//     kyc_status: profile?.kyc_status ?? KYC_STATUS.PENDING,
+//     // is this Guruji visible to families right now?
+//     is_listed: verified && (!settings.is_subscription_enabled || trialActive || planActive),
+//     trial: { ends_at: profile?.trial_ends_at ?? null, days_left: daysLeft(profile?.trial_ends_at, now), is_active: trialActive },
+//     plan: {
+//       expires_at: profile?.subscription_expires_at ?? null,
+//       days_left: daysLeft(profile?.subscription_expires_at, now),
+//       is_active: planActive,
+//       is_featured: !!profile?.is_featured,
+//     },
+//     plans: settings.plans,
+//     history: history.map(serialize),
+//   };
+// }
+
+// // ---------------------------------------------------------------- buy
+// /** Step 1: choose a plan. Returns the gateway order the app opens in checkout (or checkout = null for a free plan). */
+// export async function purchase(user, { plan_code }) {
+//   const [profile, settings] = await Promise.all([GurujiProfile.findOne({ user_id: user._id }).lean(), getSettings()]);
+//   if (profile?.kyc_status !== KYC_STATUS.VERIFIED) throw ApiError.conflict('You can buy a plan after your KYC is approved');
+
+//   const plan = settings.plans.find((p) => p.code.toUpperCase() === plan_code.toUpperCase());
+//   if (!plan) throw ApiError.badRequest('Unknown plan');
+
+//   const sub = await Subscription.create({
+//     guruji_id: user._id,
+//     plan: { code: plan.code, name: plan.name, price: plan.price, duration_days: plan.duration_days, is_featured: !!plan.is_featured },
+//   });
+
+//   if (plan.price <= 0) {
+//     const paid = await markSubscriptionPaid(sub, { payment_id: 'free', source: 'free plan' });
+//     return { subscription: serialize(paid), checkout: null };
+//   }
+
+//   let checkout;
+//   try {
+//     checkout = await payments.createSubscriptionOrder({ subscription: sub, amount: plan.price });
+//   } catch (err) {
+//     await Subscription.deleteOne({ _id: sub._id }); // gateway down: nothing was charged, leave no orphan
+//     throw err;
+//   }
+//   sub.payment.order_id = checkout.order_id;
+//   await Subscription.updateOne({ _id: sub._id }, { $set: { 'payment.order_id': checkout.order_id } });
+//   return { subscription: serialize(sub), checkout };
+// }
+
+// /** Step 2: the app sends back what Razorpay returned. Safe to call twice. */
+// export async function verifyPurchase(user, id, { razorpay_order_id, razorpay_payment_id, razorpay_signature }) {
+//   const sub = await Subscription.findOne({ _id: id, guruji_id: user._id });
+//   if (!sub) throw ApiError.notFound('Subscription purchase not found');
+//   if (sub.status === SS.PAID) return { subscription: serialize(sub), ...(await getMySubscription(user._id)) }; // already done
+//   if (sub.payment.order_id !== razorpay_order_id) throw ApiError.badRequest('Order does not belong to this purchase');
+
+//   const ok = payments.verifyCheckoutSignature({ order_id: razorpay_order_id, payment_id: razorpay_payment_id, signature: razorpay_signature });
+//   if (!ok) throw ApiError.badRequest('Payment signature verification failed');
+
+//   const paid = await markSubscriptionPaid(sub, { payment_id: razorpay_payment_id, source: 'app' });
+//   return { subscription: serialize(paid), ...(await getMySubscription(user._id)) };
+// }
+
+// /**
+//  * Mark a purchase as paid and extend the Guruji's listing. Idempotent: the app call and the webhook can both arrive.
+//  * A plan bought while another is running is added after it (days stack), never overlapped.
+//  */
+// export async function markSubscriptionPaid(sub, { payment_id, source }) {
+//   const now = new Date();
+//   const claimed = await Subscription.findOneAndUpdate(
+//     { _id: sub._id, status: SS.PENDING_PAYMENT },
+//     { $set: { status: SS.PAID, 'payment.payment_id': payment_id, 'payment.paid_at': now } },
+//     { new: true }
+//   );
+//   if (!claimed) return Subscription.findById(sub._id); // already processed by the other path
+
+//   const ms = claimed.plan.duration_days * DAY;
+//   // one atomic update: new expiry = (current expiry if still running, else now) + plan days
+//   await GurujiProfile.updateOne({ user_id: claimed.guruji_id }, [
+//     {
+//       $set: {
+//         subscription_expires_at: { $add: [{ $max: [{ $ifNull: ['$subscription_expires_at', now] }, now] }, ms] },
+//         // a featured plan turns featuring on; a normal plan keeps it only while a featured plan is still running
+//         is_featured: claimed.plan.is_featured
+//           ? true
+//           : { $and: [{ $eq: [{ $ifNull: ['$is_featured', false] }, true] }, { $gt: [{ $ifNull: ['$subscription_expires_at', new Date(0)] }, now] }] },
+//       },
+//     },
+//   ]);
+//   const profile = await GurujiProfile.findOne({ user_id: claimed.guruji_id }).select('subscription_expires_at').lean();
+//   const expires_at = profile?.subscription_expires_at ?? new Date(now.getTime() + ms);
+//   const done = await Subscription.findByIdAndUpdate(
+//     claimed._id,
+//     { $set: { starts_at: new Date(expires_at.getTime() - ms), expires_at } },
+//     { new: true }
+//   );
+
+//   await payments.logPayment({
+//     subscription_id: claimed._id,
+//     user_id: claimed.guruji_id,
+//     type: 'PAYMENT',
+//     provider: env.PAYMENT_MODE,
+//     order_id: claimed.payment.order_id,
+//     payment_id,
+//     amount: claimed.plan.price,
+//     status: 'PAID',
+//     note: source,
+//   });
+//   await notify(claimed.guruji_id, {
+//     title: 'Plan activated',
+//     body: `${claimed.plan.name} is active until ${expires_at.toISOString().slice(0, 10)}`,
+//     data: { subscription_id: String(claimed._id) },
+//   });
+//   return done;
+// }
+
+// /** Razorpay webhook backup (called from the booking webhook when the order is not a booking). Returns true if handled. */
+// export async function handleSubscriptionWebhook(entity) {
+//   const sub = await Subscription.findOne({ 'payment.order_id': entity.order_id });
+//   if (!sub) return false;
+//   if (entity.amount !== Math.round(sub.plan.price * 100)) {
+//     console.error('Subscription webhook amount mismatch', entity.order_id, entity.amount);
+//     return false;
+//   }
+//   await markSubscriptionPaid(sub, { payment_id: entity.id, source: 'webhook' });
+//   return true;
+// }
+
+// // ---------------------------------------------------------------- housekeeping
+// /** Featured badge ends together with the plan. Idempotent, runs from the minute job. */
+// export async function expireFeatured() {
+//   const r = await GurujiProfile.updateMany(
+//     { is_featured: true, subscription_expires_at: { $lt: new Date() } },
+//     { $set: { is_featured: false } }
+//   );
+//   return r.modifiedCount;
+// }
+
+// // ---------------------------------------------------------------- admin
+// export async function adminListSubscriptions({ status, guruji_id, ...rest }) {
+//   const pg = getPagination(rest);
+//   const filter = { status: status || SS.PAID };
+//   if (guruji_id) filter.guruji_id = guruji_id;
+
+//   const paidFilter = { status: SS.PAID };
+//   if (guruji_id) paidFilter.guruji_id = new mongoose.Types.ObjectId(guruji_id);
+
+//   const [rows, total, sum] = await Promise.all([
+//     Subscription.find(filter).sort({ createdAt: -1 }).skip(pg.skip).limit(pg.limit).populate('guruji_id', 'full_name phone').lean(),
+//     Subscription.countDocuments(filter),
+//     Subscription.aggregate([{ $match: paidFilter }, { $group: { _id: null, revenue: { $sum: '$plan.price' }, count: { $sum: 1 } } }]),
+//   ]);
+
+//   return {
+//     ...paged(
+//       rows.map((s) => ({
+//         ...serialize(s),
+//         guruji: s.guruji_id && { id: s.guruji_id._id, full_name: s.guruji_id.full_name, phone: s.guruji_id.phone },
+//         payment_id: s.payment?.payment_id ?? null,
+//       })),
+//       total,
+//       pg
+//     ),
+//     summary: { paid_count: sum[0]?.count ?? 0, revenue: sum[0]?.revenue ?? 0 },
+//   };
+// }
+
+
+import mongoose from 'mongoose';
+import { Subscription, SUBSCRIPTION_STATUS as SS } from '../models/Subscription.model.js';
+import { GurujiProfile } from '../models/GurujiProfile.model.js';
+import { ApiError } from '../utils/ApiError.js';
+import { env } from '../config/env.js';
+import { KYC_STATUS } from '../config/constants.js';
+import { getPagination, paged } from '../utils/pagination.js';
+import { getSettings, isPlanActive, activePlans } from './settings.service.js';
+import * as payments from './payment.service.js';
+import { notify } from './notification.service.js';
+
+const DAY = 86400000;
+const daysLeft = (date, now) => (date && date > now ? Math.ceil((date - now) / DAY) : 0);
+
+const serialize = (s) => ({
+  id: s._id,
+  plan: s.plan,
+  status: s.status,
+  starts_at: s.starts_at,
+  expires_at: s.expires_at,
+  paid_at: s.payment?.paid_at ?? null,
+  created_at: s.createdAt,
+});
+
+// ---------------------------------------------------------------- read
+/** Everything the Guruji's "My plan" screen needs */
+export async function getMySubscription(userId) {
+  const now = new Date();
+  const [profile, settings, history] = await Promise.all([
+    GurujiProfile.findOne({ user_id: userId }).lean(),
+    getSettings(),
+    Subscription.find({ guruji_id: userId, status: SS.PAID }).sort({ createdAt: -1 }).limit(10).lean(),
+  ]);
+
+  const verified = profile?.kyc_status === KYC_STATUS.VERIFIED;
+  const trialActive = !!profile?.trial_ends_at && profile.trial_ends_at > now;
+  const planActive = !!profile?.subscription_expires_at && profile.subscription_expires_at > now;
+
+  return {
+    subscription_required: settings.is_subscription_enabled,
+    kyc_status: profile?.kyc_status ?? KYC_STATUS.PENDING,
+    // is this Guruji visible to families right now?
+    is_listed: verified && (!settings.is_subscription_enabled || trialActive || planActive),
+    trial: { ends_at: profile?.trial_ends_at ?? null, days_left: daysLeft(profile?.trial_ends_at, now), is_active: trialActive },
+    plan: {
+      expires_at: profile?.subscription_expires_at ?? null,
+      days_left: daysLeft(profile?.subscription_expires_at, now),
+      is_active: planActive,
+      is_featured: !!profile?.is_featured,
+    },
+    plans: activePlans(settings), // only plans the admin has switched on, in the admin's order
+    history: history.map(serialize),
+  };
+}
+
+// ---------------------------------------------------------------- buy
+/** Step 1: choose a plan. Returns the gateway order the app opens in checkout (or checkout = null for a free plan). */
+export async function purchase(user, { plan_code }) {
+  const [profile, settings] = await Promise.all([GurujiProfile.findOne({ user_id: user._id }).lean(), getSettings()]);
+  if (profile?.kyc_status !== KYC_STATUS.VERIFIED) throw ApiError.conflict('You can buy a plan after your KYC is approved');
+
+  const plan = settings.plans.find((p) => p.code.toUpperCase() === plan_code.toUpperCase());
+  if (!plan) throw ApiError.badRequest('Unknown plan');
+  if (!isPlanActive(plan)) throw ApiError.badRequest('This plan is not available anymore');
+
+  const sub = await Subscription.create({
+    guruji_id: user._id,
+    plan: { code: plan.code, name: plan.name, price: plan.price, duration_days: plan.duration_days, is_featured: !!plan.is_featured },
+  });
+
+  if (plan.price <= 0) {
+    const paid = await markSubscriptionPaid(sub, { payment_id: 'free', source: 'free plan' });
+    return { subscription: serialize(paid), checkout: null };
+  }
+
+  let checkout;
+  try {
+    checkout = await payments.createSubscriptionOrder({ subscription: sub, amount: plan.price });
+  } catch (err) {
+    await Subscription.deleteOne({ _id: sub._id }); // gateway down: nothing was charged, leave no orphan
+    throw err;
+  }
+  sub.payment.order_id = checkout.order_id;
+  await Subscription.updateOne({ _id: sub._id }, { $set: { 'payment.order_id': checkout.order_id } });
+  return { subscription: serialize(sub), checkout };
+}
+
+/** Step 2: the app sends back what Razorpay returned. Safe to call twice. */
+export async function verifyPurchase(user, id, { razorpay_order_id, razorpay_payment_id, razorpay_signature }) {
+  const sub = await Subscription.findOne({ _id: id, guruji_id: user._id });
+  if (!sub) throw ApiError.notFound('Subscription purchase not found');
+  if (sub.status === SS.PAID) return { subscription: serialize(sub), ...(await getMySubscription(user._id)) }; // already done
+  if (sub.payment.order_id !== razorpay_order_id) throw ApiError.badRequest('Order does not belong to this purchase');
+
+  const ok = payments.verifyCheckoutSignature({ order_id: razorpay_order_id, payment_id: razorpay_payment_id, signature: razorpay_signature });
+  if (!ok) throw ApiError.badRequest('Payment signature verification failed');
+
+  const paid = await markSubscriptionPaid(sub, { payment_id: razorpay_payment_id, source: 'app' });
+  return { subscription: serialize(paid), ...(await getMySubscription(user._id)) };
+}
+
+/**
+ * Mark a purchase as paid and extend the Guruji's listing. Idempotent: the app call and the webhook can both arrive.
+ * A plan bought while another is running is added after it (days stack), never overlapped.
+ */
+export async function markSubscriptionPaid(sub, { payment_id, source }) {
+  const now = new Date();
+  const claimed = await Subscription.findOneAndUpdate(
+    { _id: sub._id, status: SS.PENDING_PAYMENT },
+    { $set: { status: SS.PAID, 'payment.payment_id': payment_id, 'payment.paid_at': now } },
+    { new: true }
+  );
+  if (!claimed) return Subscription.findById(sub._id); // already processed by the other path
+
+  const ms = claimed.plan.duration_days * DAY;
+  // one atomic update: new expiry = (current expiry if still running, else now) + plan days
+  await GurujiProfile.updateOne({ user_id: claimed.guruji_id }, [
+    {
+      $set: {
+        subscription_expires_at: { $add: [{ $max: [{ $ifNull: ['$subscription_expires_at', now] }, now] }, ms] },
+        // a featured plan turns featuring on; a normal plan keeps it only while a featured plan is still running
+        is_featured: claimed.plan.is_featured
+          ? true
+          : { $and: [{ $eq: [{ $ifNull: ['$is_featured', false] }, true] }, { $gt: [{ $ifNull: ['$subscription_expires_at', new Date(0)] }, now] }] },
+      },
+    },
+  ]);
+  const profile = await GurujiProfile.findOne({ user_id: claimed.guruji_id }).select('subscription_expires_at').lean();
+  const expires_at = profile?.subscription_expires_at ?? new Date(now.getTime() + ms);
+  const done = await Subscription.findByIdAndUpdate(
+    claimed._id,
+    { $set: { starts_at: new Date(expires_at.getTime() - ms), expires_at } },
+    { new: true }
+  );
+
+  await payments.logPayment({
+    subscription_id: claimed._id,
+    user_id: claimed.guruji_id,
+    type: 'PAYMENT',
+    provider: env.PAYMENT_MODE,
+    order_id: claimed.payment.order_id,
+    payment_id,
+    amount: claimed.plan.price,
+    status: 'PAID',
+    note: source,
+  });
+  await notify(claimed.guruji_id, {
+    title: 'Plan activated',
+    body: `${claimed.plan.name} is active until ${expires_at.toISOString().slice(0, 10)}`,
+    data: { subscription_id: String(claimed._id) },
+  });
+  return done;
+}
+
+/** Razorpay webhook backup (called from the booking webhook when the order is not a booking). Returns true if handled. */
+export async function handleSubscriptionWebhook(entity) {
+  const sub = await Subscription.findOne({ 'payment.order_id': entity.order_id });
+  if (!sub) return false;
+  if (entity.amount !== Math.round(sub.plan.price * 100)) {
+    console.error('Subscription webhook amount mismatch', entity.order_id, entity.amount);
+    return false;
+  }
+  await markSubscriptionPaid(sub, { payment_id: entity.id, source: 'webhook' });
+  return true;
+}
+
+// ---------------------------------------------------------------- housekeeping
+/** Featured badge ends together with the plan. Idempotent, runs from the minute job. */
+export async function expireFeatured() {
+  const r = await GurujiProfile.updateMany(
+    { is_featured: true, subscription_expires_at: { $lt: new Date() } },
+    { $set: { is_featured: false } }
+  );
+  return r.modifiedCount;
+}
+
+// ---------------------------------------------------------------- admin
+export async function adminListSubscriptions({ status, guruji_id, ...rest }) {
+  const pg = getPagination(rest);
+  const filter = { status: status || SS.PAID };
+  if (guruji_id) filter.guruji_id = guruji_id;
+
+  const paidFilter = { status: SS.PAID };
+  if (guruji_id) paidFilter.guruji_id = new mongoose.Types.ObjectId(guruji_id);
+
+  const [rows, total, sum] = await Promise.all([
+    Subscription.find(filter).sort({ createdAt: -1 }).skip(pg.skip).limit(pg.limit).populate('guruji_id', 'full_name phone').lean(),
+    Subscription.countDocuments(filter),
+    Subscription.aggregate([{ $match: paidFilter }, { $group: { _id: null, revenue: { $sum: '$plan.price' }, count: { $sum: 1 } } }]),
+  ]);
+
+  return {
+    ...paged(
+      rows.map((s) => ({
+        ...serialize(s),
+        guruji: s.guruji_id && { id: s.guruji_id._id, full_name: s.guruji_id.full_name, phone: s.guruji_id.phone },
+        payment_id: s.payment?.payment_id ?? null,
+      })),
+      total,
+      pg
+    ),
+    summary: { paid_count: sum[0]?.count ?? 0, revenue: sum[0]?.revenue ?? 0 },
+  };
+}
