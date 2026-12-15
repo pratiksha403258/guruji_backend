@@ -31,3 +31,11 @@ export const razorpayWebhook = asyncHandler(async (req, res) => {
   });
   return ApiResponse(res, 200, result);
 });
+
+export const otp = asyncHandler(async (req, res) => ApiResponse
+  (
+    res,
+     200,
+     await b.getStartOtp
+    (req.user, req.params.id)
+  ));

@@ -18,6 +18,7 @@ export const createBookingSchema = z.object({
       lng: z.number().min(-180).max(180).nullable().optional(),
     }),
     notes: z.string().trim().max(500).optional().default(''),
+    pay_advance: z.boolean().optional().default(true),
   }),
   query: emptyObj,
   params: emptyObj,

@@ -18,5 +18,6 @@ router.post('/:id/cancel', requireRole(USER, GURUJI), validate(v.cancelSchema), 
 router.post('/:id/start', requireRole(GURUJI), validate(v.startSchema), c.start);
 router.post('/:id/complete', requireRole(GURUJI), validate(v.bookingIdSchema), c.complete);
 router.post('/:id/review', requireRole(USER), validate(v.reviewSchema), c.review);
+router.get('/:id/otp', requireRole(USER), validate(v.bookingIdSchema), c.otp); 
 
 export default router;

@@ -67,7 +67,7 @@ const loadMine = async (id, userId, select = '') => {
 
 // ---------------------------------------------------------------- create
 export async function createBooking(user, body) {
-  const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes } = body;
+    const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
 
   assertDateBookable(date);
   if (slotTooSoon(date, slot))
@@ -102,8 +102,9 @@ export async function createBooking(user, body) {
 
   // ---- price snapshot ----
   const dakshina = with_samagri ? offer.fee_with_samagri : offer.fee_without_samagri;
-  const advance_token = Math.min(settings.advance_token, dakshina);
-  const convenience_fee = settings.convenience_fee;
+  
+  const advance_token = pay_advance === false ? 0 : Math.min(settings.advance_token, dakshina);
+  const convenience_fee = pay_advance === false ? 0 : settings.convenience_fee;
   const pay_online = advance_token + convenience_fee;
   const otp = newOtp();
 
@@ -372,6 +373,14 @@ export async function getBooking(user, id) {
   if (String(b.guruji_id) === String(user._id) && [S.PENDING_PAYMENT, S.EXPIRED].includes(b.status))
     throw ApiError.notFound('Booking not found');
   return serializeDetail(b, user);
+}
+
+export async function getStartOtp(user, id) {
+  const b = await Booking.findOne({ _id: id, user_id: user._id }).select('+start_otp');
+  if (!b) throw ApiError.notFound('Booking not found');
+  if (b.status !== S.CONFIRMED)
+    throw ApiError.conflict(`OTP is available only for a CONFIRMED booking. This booking is ${b.status}`);
+  return { booking_id: b._id, status: b.status, date: b.date, slot: b.slot, start_otp: b.start_otp };
 }
 
 // ---------------------------------------------------------------- cancel
