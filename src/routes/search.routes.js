@@ -14,7 +14,8 @@ router.use(authenticate, requireRole(ROLES.USER));
 router.get('/', validate(v.searchSchema), c.search);
 router.get('/all', validate(v.listSchema), c.list);
 
-router.get('/compare', validate(v.compareSchema), c.compare); 
+router.get('/compare', validate(v.compareSchema), c.compare);
+router.get('/:id/reviews', validate(v.gurujiReviewsSchema), c.reviews);   // NEW
 router.get('/:id', validate(v.gurujiPublicSchema), c.profile);
 
 export default router;
