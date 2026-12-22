@@ -1,3 +1,4 @@
+
 // import crypto from 'crypto';
 // import { Booking } from '../models/Booking.model.js';
 // import { GurujiProfile } from '../models/GurujiProfile.model.js';
@@ -72,7 +73,11 @@
 
 // // ---------------------------------------------------------------- create
 // export async function createBooking(user, body) {
+
 //   const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
+
+//     const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
+
 
 //   assertDateBookable(date);
 //   if (slotTooSoon(date, slot))
@@ -404,7 +409,6 @@
 //     throw ApiError.notFound('Booking not found');
 //   return serializeDetail(b, user);
 // }
-
 // // ---------------------------------------------------------------- cancel
 // export async function cancelBooking(user, id, reason) {
 //   const b = await loadMine(id, user._id);
@@ -777,6 +781,8 @@
 // }
 
 // export { SLOT_HOLDING_STATUSES };
+
+
 
 
 
@@ -1247,7 +1253,7 @@ export async function handleRazorpayWebhook({ rawBody, signature, event }) {
 }
 
 // ---------------------------------------------------------------- read
-const personBrief = (u) => (u ? { id: u._id, full_name: u.full_name ?? null } : null);
+const personBrief = (u) => (u ? { id: u._id, full_name: u.full_name ?? null, full_name_mr: u.full_name_mr ?? null } : null);
 
 function listItem(b, viewerIsGuruji) {
   const other = viewerIsGuruji ? b.user_id : b.guruji_id;
@@ -1286,8 +1292,8 @@ export async function listMyBookings(user, query) {
       .limit(pg.limit)
       .populate('pooja_id', 'name')
       .populate('locality_id', 'name')
-      .populate('user_id', 'full_name')
-      .populate('guruji_id', 'full_name')
+      .populate('user_id', 'full_name full_name_mr')
+      .populate('guruji_id', 'full_name full_name_mr')
       .lean(),
     Booking.countDocuments(filter),
   ]);
@@ -1301,8 +1307,8 @@ export async function serializeDetail(booking, viewer) {
     .select('+start_otp +start_otp_salt +start_otp_hash')
     .populate('pooja_id', 'name samagri_items')
     .populate('locality_id', 'name pincode')
-    .populate('user_id', 'full_name phone')
-    .populate('guruji_id', 'full_name phone')
+    .populate('user_id', 'full_name full_name_mr phone')
+    .populate('guruji_id', 'full_name full_name_mr phone')
     .lean();
 
   const viewerIsGuruji = String(b.guruji_id._id) === String(viewer._id);
@@ -1322,6 +1328,7 @@ export async function serializeDetail(booking, viewer) {
     counterparty: {
       id: other._id,
       full_name: other.full_name ?? null,
+      full_name_mr: other.full_name_mr ?? null,
       phone: active ? other.phone : undefined, // phone only while the booking is live
     },
     price_snapshot: b.price_snapshot,

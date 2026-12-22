@@ -1,3 +1,4 @@
+
 // import { User } from '../models/User.model.js';
 // import { GurujiProfile } from '../models/GurujiProfile.model.js';
 // import { GurujiPooja } from '../models/GurujiPooja.model.js';
@@ -302,7 +303,6 @@
 // }
 
 
-
 import { User } from '../models/User.model.js';
 import { GurujiProfile } from '../models/GurujiProfile.model.js';
 import { GurujiPooja } from '../models/GurujiPooja.model.js';
@@ -347,7 +347,7 @@ export async function getMyGurujiState(userId) {
   ]);
 
   return {
-    user: { id: user._id, phone: user.phone, full_name: user.full_name, pref_lang: user.pref_lang },
+    user: { id: user._id, phone: user.phone, full_name: user.full_name, full_name_mr: user.full_name_mr, pref_lang: user.pref_lang },
     profile_completion: computeProfileCompletion(user),
     steps: {
       profile_saved: !!profile?.profile_saved_at,
@@ -401,7 +401,10 @@ export async function saveProfile(userId, body, photoFile) {
   );
   if (newPhoto && existing?.photo) await storage.removePhoto(existing.photo);
 
-  await User.updateOne({ _id: userId }, { $set: { full_name: body.full_name } });
+  await User.updateOne(
+    { _id: userId },
+    { $set: { full_name: body.full_name, ...(body.full_name_mr !== undefined && { full_name_mr: body.full_name_mr }) } }
+  );
   await refreshCompletionFlag(userId);
   return getMyGurujiState(userId).then((s) => ({ ...s, profile: serializeProfile(profile) }));
 }

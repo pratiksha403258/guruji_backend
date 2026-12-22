@@ -2,10 +2,13 @@ import http from 'http';
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
+import { startMarathiNamesJob } from './jobs/fillMarathiNames.js';
 import { startSlotReleaseJob } from './jobs/slotRelease.job.js';
+
 
 async function bootstrap() {
   await connectDB();
+  startMarathiNamesJob();
   const stopJob = startSlotReleaseJob();
 
   const server = http.createServer(app);
