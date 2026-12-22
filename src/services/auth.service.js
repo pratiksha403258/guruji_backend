@@ -28,6 +28,7 @@ export const publicUser = (user) => ({
   phone: user.phone,
   role: user.role,
   full_name: user.full_name,
+  full_name_mr: user.full_name_mr,
   pref_lang: user.pref_lang,
   kyc_status: user.kyc_status ?? null,
 });

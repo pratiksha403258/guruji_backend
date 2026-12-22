@@ -1,4 +1,5 @@
 
+
 // import crypto from 'crypto';
 // import { Booking } from '../models/Booking.model.js';
 // import { GurujiProfile } from '../models/GurujiProfile.model.js';
@@ -73,7 +74,7 @@
 
 // // ---------------------------------------------------------------- create
 // export async function createBooking(user, body) {
-//   const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes } = body;
+//     const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
 
 //   assertDateBookable(date);
 //   if (slotTooSoon(date, slot))
@@ -109,8 +110,9 @@
 
 //   // ---- price snapshot ----
 //   const dakshina = with_samagri ? offer.fee_with_samagri : offer.fee_without_samagri;
-//   const advance_token = Math.min(settings.advance_token, dakshina);
-//   const convenience_fee = settings.convenience_fee;
+  
+//   const advance_token = pay_advance === false ? 0 : Math.min(settings.advance_token, dakshina);
+//   const convenience_fee = pay_advance === false ? 0 : settings.convenience_fee;
 //   const pay_online = advance_token + convenience_fee;
 
 //   let booking;
@@ -317,7 +319,7 @@
 //   const [rows, total] = await Promise.all([
 //     Booking.find(filter)
 //       .select('+start_otp')
-//       .sort({ date: -1, createdAt: -1 })
+//       .sort({ createdAt: -1, _id: -1 })
 //       .skip(pg.skip)
 //       .limit(pg.limit)
 //       .populate('pooja_id', 'name')
@@ -404,7 +406,6 @@
 //     throw ApiError.notFound('Booking not found');
 //   return serializeDetail(b, user);
 // }
-
 // // ---------------------------------------------------------------- cancel
 // export async function cancelBooking(user, id, reason) {
 //   const b = await loadMine(id, user._id);
@@ -533,6 +534,38 @@
 //   return { ...(await serializeDetail(updated, user)), customer_otp_sms: sms };
 // }
 
+// /**
+//  * Customer polls this (GET /bookings/:id/otp): { guruji_arrived, start_otp }.
+//  * start_otp is null until the Guruji taps "arrived: yes"; then the same OTP every call until the pooja starts.
+//  */
+// export async function getStartOtp(user, id) {
+//   const b = await Booking.findOne({ _id: id, user_id: user._id }).select('+start_otp').lean();
+//   if (!b) throw ApiError.notFound('Booking not found');
+//   const show = b.status === S.CONFIRMED && !!b.arrived_at && !!b.start_otp;
+//   return { booking_id: b._id, status: b.status, guruji_arrived: !!b.arrived_at, start_otp: show ? b.start_otp : null };
+// }
+// /**
+//  * GET /bookings/:id/arrived  -  "has the Guruji arrived?" for either side.
+//  * Customer: { guruji_arrived, arrived_at, start_otp }  (start_otp only from "arrived: yes" until the pooja starts)
+//  * Guruji:   { guruji_arrived, arrived_at, arrival_confirmation_required, start_otp_required }  (never the OTP)
+//  */
+// export async function getArrival(user, id) {
+//   const b = await Booking.findById(id).select('+start_otp').lean();
+//   if (!b || !isParticipant(b, user._id)) throw ApiError.notFound('Booking not found');
+//   const isGuruji = String(b.guruji_id) === String(user._id);
+//   if (isGuruji && [S.PENDING_PAYMENT, S.EXPIRED].includes(b.status)) throw ApiError.notFound('Booking not found');
+
+//   const arrived = !!b.arrived_at;
+//   const live = b.status === S.CONFIRMED;
+//   const out = { booking_id: b._id, status: b.status, guruji_arrived: arrived, arrived_at: b.arrived_at || null };
+//   if (isGuruji) {
+//     out.arrival_confirmation_required = live && !arrived; // show the "Have you arrived? Yes / No" prompt
+//     out.start_otp_required = live && arrived; // show the "Enter OTP" screen
+//   } else {
+//     out.start_otp = live && arrived && b.start_otp ? b.start_otp : null;
+//   }
+//   return out;
+// }
 // /** Full refund of the online payment for a request that never became CONFIRMED. Never throws. */
 // async function refundUnaccepted(booking, note) {
 //   const amount = booking.price_snapshot.pay_online;
@@ -677,7 +710,24 @@
 //   );
 //   return serializeDetail(reviewed, user);
 // }
+// /** GET /bookings/:id/review  -  the review of one booking, for the customer or the Guruji */
+// export async function getBookingReview(user, id) {
+//   const b = await Booking.findById(id).select('user_id guruji_id status review').lean();
+//   if (!b || !isParticipant(b, user._id)) throw ApiError.notFound('Booking not found');
+//   const isGuruji = String(b.guruji_id) === String(user._id);
+//   if (isGuruji && [S.PENDING_PAYMENT, S.EXPIRED].includes(b.status)) throw ApiError.notFound('Booking not found');
 
+//   const review = b.review?.rating
+//     ? { rating: b.review.rating, comment: b.review.comment ?? '', created_at: b.review.created_at }
+//     : null;
+//   return {
+//     booking_id: b._id,
+//     status: b.status,
+//     reviewed: !!review,
+//     can_review: !isGuruji && b.status === S.COMPLETED && !review,
+//     review,
+//   };
+// }
 // // ---------------------------------------------------------------- admin
 // export async function reassignBooking(adminId, id, { guruji_id, reason }) {
 //   const b = await Booking.findById(id);
@@ -724,6 +774,8 @@
 // }
 
 // export { SLOT_HOLDING_STATUSES };
+
+
 
 
 
@@ -1014,7 +1066,7 @@ export async function handleRazorpayWebhook({ rawBody, signature, event }) {
 }
 
 // ---------------------------------------------------------------- read
-const personBrief = (u) => (u ? { id: u._id, full_name: u.full_name ?? null } : null);
+const personBrief = (u) => (u ? { id: u._id, full_name: u.full_name ?? null, full_name_mr: u.full_name_mr ?? null } : null);
 
 function listItem(b, viewerIsGuruji) {
   const other = viewerIsGuruji ? b.user_id : b.guruji_id;
@@ -1051,8 +1103,8 @@ export async function listMyBookings(user, query) {
       .limit(pg.limit)
       .populate('pooja_id', 'name')
       .populate('locality_id', 'name')
-      .populate('user_id', 'full_name')
-      .populate('guruji_id', 'full_name')
+      .populate('user_id', 'full_name full_name_mr')
+      .populate('guruji_id', 'full_name full_name_mr')
       .lean(),
     Booking.countDocuments(filter),
   ]);
@@ -1065,8 +1117,8 @@ export async function serializeDetail(booking, viewer) {
     .select('+start_otp +start_otp_salt +start_otp_hash')
     .populate('pooja_id', 'name samagri_items')
     .populate('locality_id', 'name pincode')
-    .populate('user_id', 'full_name phone')
-    .populate('guruji_id', 'full_name phone')
+    .populate('user_id', 'full_name full_name_mr phone')
+    .populate('guruji_id', 'full_name full_name_mr phone')
     .lean();
 
   const viewerIsGuruji = String(b.guruji_id._id) === String(viewer._id);
@@ -1086,6 +1138,7 @@ export async function serializeDetail(booking, viewer) {
     counterparty: {
       id: other._id,
       full_name: other.full_name ?? null,
+      full_name_mr: other.full_name_mr ?? null,
       phone: active ? other.phone : undefined, // phone only while the booking is live
     },
     price_snapshot: b.price_snapshot,
@@ -1133,15 +1186,6 @@ export async function getBooking(user, id) {
     throw ApiError.notFound('Booking not found');
   return serializeDetail(b, user);
 }
-
-export async function getStartOtp(user, id) {
-  const b = await Booking.findOne({ _id: id, user_id: user._id }).select('+start_otp');
-  if (!b) throw ApiError.notFound('Booking not found');
-  if (b.status !== S.CONFIRMED)
-    throw ApiError.conflict(`OTP is available only for a CONFIRMED booking. This booking is ${b.status}`);
-  return { booking_id: b._id, status: b.status, date: b.date, slot: b.slot, start_otp: b.start_otp };
-}
-
 // ---------------------------------------------------------------- cancel
 export async function cancelBooking(user, id, reason) {
   const b = await loadMine(id, user._id);
