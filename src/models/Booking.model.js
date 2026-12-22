@@ -1,3 +1,4 @@
+
 // import mongoose from 'mongoose';
 // import { BOOKING_STATUS, PAYMENT_STATUS, SLOTS } from '../config/constants.js';
 
@@ -58,8 +59,10 @@
 //     start_otp_salt: { type: String, select: false },
 //     start_otp_hash: { type: String, select: false },
 //     start_attempts: { type: Number, default: 0 },
+//     start_locked_until: { type: Date, default: null }, // set after too many wrong start OTPs; cleared (and attempts reset) when it passes
 
 //     accepted_at: Date,
+//     arrived_at: { type: Date, default: null }, // Guruji tapped "arrived: yes"; the start OTP is created and shown to the family from this moment
 //     confirmed_at: Date,
 //     started_at: Date,
 //     completed_at: Date,
@@ -107,7 +110,7 @@
 
 
 import mongoose from 'mongoose';
-import { BOOKING_STATUS, PAYMENT_STATUS, SLOTS } from '../config/constants.js';
+import { BOOKING_STATUS, PAYMENT_METHOD, PAYMENT_STATUS, SLOTS } from '../config/constants.js';
 
 const { Schema } = mongoose;
 
@@ -152,6 +155,7 @@ const bookingSchema = new Schema(
     accept_expires_at: { type: Date, default: null }, // deadline for the Guruji to accept (AWAITING_GURUJI only)
 
     payment: {
+      method: { type: String, enum: Object.values(PAYMENT_METHOD), default: PAYMENT_METHOD.ONLINE }, // old bookings have none = ONLINE
       status: { type: String, enum: Object.values(PAYMENT_STATUS), default: PAYMENT_STATUS.CREATED },
       order_id: { type: String, default: null, index: true },
       payment_id: { type: String, default: null },
@@ -166,6 +170,7 @@ const bookingSchema = new Schema(
     start_otp_salt: { type: String, select: false },
     start_otp_hash: { type: String, select: false },
     start_attempts: { type: Number, default: 0 },
+    start_locked_until: { type: Date, default: null }, // set after too many wrong start OTPs; cleared (and attempts reset) when it passes
 
     accepted_at: Date,
     arrived_at: { type: Date, default: null }, // Guruji tapped "arrived: yes"; the start OTP is created and shown to the family from this moment

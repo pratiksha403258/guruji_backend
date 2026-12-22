@@ -1,9 +1,31 @@
+
 // import { Pooja } from '../models/Pooja.model.js';
 // import { Locality } from '../models/Locality.model.js';
 // import { ApiError } from '../utils/ApiError.js';
+// import { containsRx, exactRx, prefixRx } from '../utils/regex.js';
 
-// export const listLocalities = () => Locality.find({ is_active: true }).sort({ 'name.en': 1 }).lean();
-// export const listPoojas = () => Pooja.find({ is_active: true }).sort({ 'name.en': 1 }).lean();
+// /** ?q= matches the name (English or Marathi) or the pincode; ?pincode= matches the start of the pincode */
+// export function listLocalities({ q, pincode } = {}) {
+//   const filter = { is_active: true };
+//   if (q) {
+//     const rx = containsRx(q);
+//     filter.$or = [{ 'name.en': rx }, { 'name.mr': rx }, { pincode: rx }];
+//   }
+//   if (pincode) filter.pincode = prefixRx(pincode);
+//   return Locality.find(filter).sort({ 'name.en': 1 }).lean();
+// }
+
+// /** ?q= matches the name (English or Marathi) or the category; ?category= is an exact (case-insensitive) category */
+// export function listPoojas({ q, category } = {}) {
+//   const filter = { is_active: true };
+//   if (q) {
+//     const rx = containsRx(q);
+//     filter.$or = [{ 'name.en': rx }, { 'name.mr': rx }, { category: rx }];
+//   }
+//   if (category) filter.category = exactRx(category);
+//   return Pooja.find(filter).sort({ 'name.en': 1 }).lean();
+// }
+
 
 // // ---- admin ----
 // // { name: { mr: 'x' } } must not wipe name.en, so nested name is turned into 'name.mr'
@@ -40,8 +62,6 @@
 // };
 
 
-
-
 import { Pooja } from '../models/Pooja.model.js';
 import { Locality } from '../models/Locality.model.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -60,7 +80,7 @@ export function listLocalities({ q, pincode } = {}) {
 
 /** ?q= matches the name (English or Marathi) or the category; ?category= is an exact (case-insensitive) category */
 export function listPoojas({ q, category } = {}) {
-  const filter = { is_active: true };
+  const filter = { is_active: true, is_custom: { $ne: true } }; // a Guruji's custom pooja is never in the public list
   if (q) {
     const rx = containsRx(q);
     filter.$or = [{ 'name.en': rx }, { 'name.mr': rx }, { category: rx }];

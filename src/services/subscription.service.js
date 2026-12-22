@@ -241,19 +241,54 @@ export async function getMySubscription(userId) {
   const trialActive = !!profile?.trial_ends_at && profile.trial_ends_at > now;
   const planActive = !!profile?.subscription_expires_at && profile.subscription_expires_at > now;
 
+  // Fallback for older profiles where active_subscription wasn't stored yet:
+  const latestPaid = history[0];
+  const activeSub = profile?.active_subscription?.plan_code
+    ? {
+        plan_code: profile.active_subscription.plan_code,
+        plan_name: profile.active_subscription.plan_name,
+        status: planActive ? 'ACTIVE' : 'EXPIRED',
+        is_active: planActive,
+        expires_at: profile.subscription_expires_at ?? profile.active_subscription.expires_at,
+      }
+    : latestPaid
+    ? {
+        plan_code: latestPaid.plan.code,
+        plan_name: latestPaid.plan.name,
+        status: planActive ? 'ACTIVE' : 'EXPIRED',
+        is_active: planActive,
+        expires_at: profile?.subscription_expires_at ?? latestPaid.expires_at,
+      }
+    : null;
+
   return {
     subscription_required: settings.is_subscription_enabled,
     kyc_status: profile?.kyc_status ?? KYC_STATUS.PENDING,
-    // is this Guruji visible to families right now?
     is_listed: verified && (!settings.is_subscription_enabled || trialActive || planActive),
-    trial: { ends_at: profile?.trial_ends_at ?? null, days_left: daysLeft(profile?.trial_ends_at, now), is_active: trialActive },
+
+    // Top-level fields requested
+    plan_code: activeSub?.plan_code ?? null,
+    status: activeSub?.status ?? null,
+    is_active: activeSub?.is_active ?? false,
+    subscription_expires_at: profile?.subscription_expires_at ?? null,
+
+    // Nested subscription object
+    subscription: activeSub,
+
+    trial: {
+      ends_at: profile?.trial_ends_at ?? null,
+      days_left: daysLeft(profile?.trial_ends_at, now),
+      is_active: trialActive,
+    },
     plan: {
+      code: activeSub?.plan_code ?? null,
+      name: activeSub?.plan_name ?? null,
       expires_at: profile?.subscription_expires_at ?? null,
       days_left: daysLeft(profile?.subscription_expires_at, now),
       is_active: planActive,
       is_featured: !!profile?.is_featured,
     },
-    plans: activePlans(settings), // only plans the admin has switched on, in the admin's order
+    plans: activePlans(settings),
     history: history.map(serialize),
   };
 }
@@ -318,20 +353,34 @@ export async function markSubscriptionPaid(sub, { payment_id, source }) {
   if (!claimed) return Subscription.findById(sub._id); // already processed by the other path
 
   const ms = claimed.plan.duration_days * DAY;
-  // one atomic update: new expiry = (current expiry if still running, else now) + plan days
-  await GurujiProfile.updateOne({ user_id: claimed.guruji_id }, [
+
+  // 1. Calculate new expiry first
+  const currentProfile = await GurujiProfile.findOne({ user_id: claimed.guruji_id }).lean();
+  const baseDate = currentProfile?.subscription_expires_at && currentProfile.subscription_expires_at > now
+    ? currentProfile.subscription_expires_at
+    : now;
+  const expires_at = new Date(baseDate.getTime() + ms);
+
+  // 2. Update GurujiProfile with plan details + ACTIVE status
+  await GurujiProfile.updateOne(
+    { user_id: claimed.guruji_id },
     {
       $set: {
-        subscription_expires_at: { $add: [{ $max: [{ $ifNull: ['$subscription_expires_at', now] }, now] }, ms] },
-        // a featured plan turns featuring on; a normal plan keeps it only while a featured plan is still running
-        is_featured: claimed.plan.is_featured
-          ? true
-          : { $and: [{ $eq: [{ $ifNull: ['$is_featured', false] }, true] }, { $gt: [{ $ifNull: ['$subscription_expires_at', new Date(0)] }, now] }] },
+        subscription_expires_at: expires_at,
+        is_featured: claimed.plan.is_featured ? true : (currentProfile?.is_featured && currentProfile?.subscription_expires_at > now),
+        active_subscription: {
+          subscription_id: claimed._id,
+          plan_code: claimed.plan.code,
+          plan_name: claimed.plan.name,
+          status: 'ACTIVE',
+          is_active: true,
+          expires_at,
+        },
       },
-    },
-  ]);
-  const profile = await GurujiProfile.findOne({ user_id: claimed.guruji_id }).select('subscription_expires_at').lean();
-  const expires_at = profile?.subscription_expires_at ?? new Date(now.getTime() + ms);
+    }
+  );
+
+  // 3. Update Subscription document with starts_at / expires_at
   const done = await Subscription.findByIdAndUpdate(
     claimed._id,
     { $set: { starts_at: new Date(expires_at.getTime() - ms), expires_at } },
@@ -349,11 +398,13 @@ export async function markSubscriptionPaid(sub, { payment_id, source }) {
     status: 'PAID',
     note: source,
   });
+
   await notify(claimed.guruji_id, {
     title: 'Plan activated',
     body: `${claimed.plan.name} is active until ${expires_at.toISOString().slice(0, 10)}`,
-    data: { subscription_id: String(claimed._id) },
+    data: { subscription_id: String(claimed._id), plan_code: claimed.plan.code },
   });
+
   return done;
 }
 
@@ -372,13 +423,20 @@ export async function handleSubscriptionWebhook(entity) {
 // ---------------------------------------------------------------- housekeeping
 /** Featured badge ends together with the plan. Idempotent, runs from the minute job. */
 export async function expireFeatured() {
+  const now = new Date();
   const r = await GurujiProfile.updateMany(
-    { is_featured: true, subscription_expires_at: { $lt: new Date() } },
+    { is_featured: true, subscription_expires_at: { $lt: now } },
     { $set: { is_featured: false } }
   );
+
+  // Mark expired active subscriptions
+  await GurujiProfile.updateMany(
+    { 'active_subscription.is_active': true, subscription_expires_at: { $lt: now } },
+    { $set: { 'active_subscription.is_active': false, 'active_subscription.status': 'EXPIRED' } }
+  );
+
   return r.modifiedCount;
 }
-
 // ---------------------------------------------------------------- admin
 export async function adminListSubscriptions({ status, guruji_id, ...rest }) {
   const pg = getPagination(rest);

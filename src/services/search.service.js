@@ -329,13 +329,35 @@ export async function getPublicGuruji(id) {
  * min_experience, max_fee / price sort (need pooja_id), with_samagri, sort.
  * When pooja_id is given each card also carries that pooja's fees.
  */
-export async function listGurujis({ pooja_id, locality_id, ...rest }) {
+export async function listGurujis({ pooja_id, locality_id, q, ...rest }) {
   const pg = getPagination(rest);
   const f = pickFilters(rest);
   const settings = await getSettings();
 
   const filter = { kyc_status: KYC_STATUS.VERIFIED, ...listingFilter(settings), ...(await extraProfileFilter(f)) };
   if (locality_id) filter.service_locality_ids = locality_id;
+
+  // If text query provided without pooja_id, match poojas by name
+  if (!pooja_id && q) {
+    const rx = new RegExp(q.trim(), 'i');
+    const matchingPoojas = await Pooja.find({
+      is_active: true,
+      $or: [{ 'name.en': rx }, { 'name.mr': rx }],
+    }).select('_id').lean();
+
+    if (matchingPoojas.length) {
+      const offers = await GurujiPooja.find({
+        pooja_id: { $in: matchingPoojas.map((p) => p._id) },
+        is_active: true,
+      }).lean();
+      const gurujiIds = [...new Set(offers.map((o) => String(o.guruji_id)))];
+      filter.user_id = { $in: gurujiIds };
+      const offerBy = new Map(offers.map((o) => [String(o.guruji_id), o]));
+      const { rows, total } = await pageProfiles({ filter, f, pg, offerBy });
+      const items = rows.map((p) => card({ ...p, user_id: p.user_id._id }, p.user_id, offerBy.get(String(p.user_id._id))));
+      return paged(items, total, pg);
+    }
+  }
 
   let offerBy = new Map();
   if (pooja_id) {
@@ -347,45 +369,4 @@ export async function listGurujis({ pooja_id, locality_id, ...rest }) {
   const { rows, total } = await pageProfiles({ filter, f, pg, offerBy });
   const items = rows.map((p) => card({ ...p, user_id: p.user_id._id }, p.user_id, offerBy.get(String(p.user_id._id))));
   return paged(items, total, pg);
-}
-/** Reviews of one Guruji, newest first, with rating summary (customers: publicOnly = true, the Guruji himself: false). */
-export async function listGurujiReviews(gurujiId, q = {}, { publicOnly = true } = {}) {
-  const pg = getPagination(q);
-  const gid = new mongoose.Types.ObjectId(String(gurujiId));
-
-  const profileFilter = { user_id: gid };
-  if (publicOnly) Object.assign(profileFilter, { kyc_status: KYC_STATUS.VERIFIED, ...listingFilter(await getSettings()) });
-  const profile = await GurujiProfile.findOne(profileFilter).select('rating_avg rating_count').lean();
-  if (!profile) throw ApiError.notFound('Guruji not found');
-
-  const filter = { guruji_id: gid, 'review.rating': { $exists: true } };
-  const [rows, total, dist] = await Promise.all([
-    Booking.find(filter)
-      .sort({ 'review.created_at': -1, _id: -1 })
-      .skip(pg.skip)
-      .limit(pg.limit)
-      .select('review user_id pooja_id date')
-      .populate('user_id', 'full_name')
-      .populate('pooja_id', 'name')
-      .lean(),
-    Booking.countDocuments(filter),
-    Booking.aggregate([{ $match: filter }, { $group: { _id: '$review.rating', count: { $sum: 1 } } }]),
-  ]);
-
-  const distribution = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
-  for (const d of dist) distribution[d._id] = d.count;
-
-  const items = rows.map((r) => ({
-    rating: r.review.rating,
-    comment: r.review.comment || '',
-    created_at: r.review.created_at,
-    reviewer: r.user_id?.full_name ? r.user_id.full_name.split(' ')[0] : 'Devotee',
-    pooja: r.pooja_id?.name,
-    booking_date: r.date,
-  }));
-
-  return {
-    summary: { rating_avg: profile.rating_avg, rating_count: profile.rating_count, distribution },
-    ...paged(items, total, pg),
-  };
 }

@@ -1,4 +1,3 @@
-
 // import crypto from 'crypto';
 // import { Booking } from '../models/Booking.model.js';
 // import { GurujiProfile } from '../models/GurujiProfile.model.js';
@@ -73,7 +72,7 @@
 
 // // ---------------------------------------------------------------- create
 // export async function createBooking(user, body) {
-//   const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes } = body;
+//   const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
 
 //   assertDateBookable(date);
 //   if (slotTooSoon(date, slot))
@@ -109,8 +108,9 @@
 
 //   // ---- price snapshot ----
 //   const dakshina = with_samagri ? offer.fee_with_samagri : offer.fee_without_samagri;
-//   const advance_token = Math.min(settings.advance_token, dakshina);
-//   const convenience_fee = settings.convenience_fee;
+
+//   const advance_token = pay_advance === false ? 0 : Math.min(settings.advance_token, dakshina);
+//   const convenience_fee = pay_advance === false ? 0 : settings.convenience_fee;
 //   const pay_online = advance_token + convenience_fee;
 
 //   let booking;
@@ -317,7 +317,7 @@
 //   const [rows, total] = await Promise.all([
 //     Booking.find(filter)
 //       .select('+start_otp')
-//       .sort({ date: -1, createdAt: -1 })
+//       .sort({ createdAt: -1, _id: -1 })
 //       .skip(pg.skip)
 //       .limit(pg.limit)
 //       .populate('pooja_id', 'name')
@@ -533,6 +533,40 @@
 //   return { ...(await serializeDetail(updated, user)), customer_otp_sms: sms };
 // }
 
+// /**
+//  * Customer polls this (GET /bookings/:id/otp): { guruji_arrived, start_otp }.
+//  * start_otp is null until the Guruji taps "arrived: yes"; then the same OTP every call until the pooja starts.
+//  */
+// export async function getStartOtp(user, id) {
+//   const b = await Booking.findOne({ _id: id, user_id: user._id }).select('+start_otp').lean();
+//   if (!b) throw ApiError.notFound('Booking not found');
+//   const show = b.status === S.CONFIRMED && !!b.arrived_at && !!b.start_otp;
+//   return { booking_id: b._id, status: b.status, guruji_arrived: !!b.arrived_at, start_otp: show ? b.start_otp : null };
+// }
+
+// /**
+//  * GET /bookings/:id/arrived  -  "has the Guruji arrived?" for either side.
+//  * Customer: { guruji_arrived, arrived_at, start_otp }  (start_otp only from "arrived: yes" until the pooja starts)
+//  * Guruji:   { guruji_arrived, arrived_at, arrival_confirmation_required, start_otp_required }  (never the OTP)
+//  */
+// export async function getArrival(user, id) {
+//   const b = await Booking.findById(id).select('+start_otp').lean();
+//   if (!b || !isParticipant(b, user._id)) throw ApiError.notFound('Booking not found');
+//   const isGuruji = String(b.guruji_id) === String(user._id);
+//   if (isGuruji && [S.PENDING_PAYMENT, S.EXPIRED].includes(b.status)) throw ApiError.notFound('Booking not found');
+
+//   const arrived = !!b.arrived_at;
+//   const live = b.status === S.CONFIRMED;
+//   const out = { booking_id: b._id, status: b.status, guruji_arrived: arrived, arrived_at: b.arrived_at || null };
+//   if (isGuruji) {
+//     out.arrival_confirmation_required = live && !arrived; // show the "Have you arrived? Yes / No" prompt
+//     out.start_otp_required = live && arrived; // show the "Enter OTP" screen
+//   } else {
+//     out.start_otp = live && arrived && b.start_otp ? b.start_otp : null;
+//   }
+//   return out;
+// }
+
 // /** Full refund of the online payment for a request that never became CONFIRMED. Never throws. */
 // async function refundUnaccepted(booking, note) {
 //   const amount = booking.price_snapshot.pay_online;
@@ -678,6 +712,25 @@
 //   return serializeDetail(reviewed, user);
 // }
 
+// /** GET /bookings/:id/review  -  the review of one booking, for the customer or the Guruji */
+// export async function getBookingReview(user, id) {
+//   const b = await Booking.findById(id).select('user_id guruji_id status review').lean();
+//   if (!b || !isParticipant(b, user._id)) throw ApiError.notFound('Booking not found');
+//   const isGuruji = String(b.guruji_id) === String(user._id);
+//   if (isGuruji && [S.PENDING_PAYMENT, S.EXPIRED].includes(b.status)) throw ApiError.notFound('Booking not found');
+
+//   const review = b.review?.rating
+//     ? { rating: b.review.rating, comment: b.review.comment ?? '', created_at: b.review.created_at }
+//     : null;
+//   return {
+//     booking_id: b._id,
+//     status: b.status,
+//     reviewed: !!review,
+//     can_review: !isGuruji && b.status === S.COMPLETED && !review,
+//     review,
+//   };
+// }
+
 // // ---------------------------------------------------------------- admin
 // export async function reassignBooking(adminId, id, { guruji_id, reason }) {
 //   const b = await Booking.findById(id);
@@ -746,6 +799,7 @@ import {
   ROLES,
   BOOKING_LIMITS,
   SLOT_HOLDING_STATUSES,
+  PAYMENT_METHOD,
 } from '../config/constants.js';
 import { addDays, slotStartAt, todayIST } from '../utils/date.js';
 import { getPagination, paged } from '../utils/pagination.js';
@@ -784,12 +838,71 @@ const newOtp = () => {
 };
 
 const sameOtp = (given, expected) => {
-  const a = Buffer.from(String(given));
-  const b = Buffer.from(String(expected));
+  const a = Buffer.from(String(given ?? '').trim());
+  const b = Buffer.from(String(expected ?? '').trim());
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 
 const isParticipant = (b, userId) => [String(b.user_id), String(b.guruji_id)].includes(String(userId));
+
+// ---- start-OTP lockout: 5 wrong tries -> locked for START_OTP_LOCK_MINUTES -> attempts reset automatically ----
+// false (default): the OTP the family already sees keeps working after the cooldown, only the attempts are reset.
+// true: a NEW random OTP is issued when the lock ends (the family must refresh their screen to see it, so the old one stops working).
+const NEW_OTP_AFTER_LOCK = false;
+
+function startLockedError(until) {
+  const secs = Math.max(1, Math.ceil((new Date(until).getTime() - Date.now()) / 1000));
+  return new ApiError(429, `Too many wrong OTP attempts. Try again in ${Math.ceil(secs / 60)} minute(s)`, {
+    retry_after_seconds: secs,
+    locked_until: until,
+  });
+}
+
+/**
+ * Runs BEFORE every OTP check. If the cooldown has ended, attempts go back to 0 and the lock is cleared
+ * (the OTP itself is kept unless NEW_OTP_AFTER_LOCK is true). Atomic, so only one caller does it.
+ * Also heals a booking stuck with attempts at the maximum but no lock time (left by the old permanent-lock code),
+ * which would otherwise re-lock on the very next wrong try.
+ */
+async function unlockStartOtpIfDue(id) {
+  const fresh = NEW_OTP_AFTER_LOCK ? newOtp() : null;
+  const reset = await Booking.findOneAndUpdate(
+    {
+      _id: id,
+      status: S.CONFIRMED,
+      $or: [
+        { start_locked_until: { $lte: new Date() } },
+        { start_locked_until: null, start_attempts: { $gte: BOOKING_LIMITS.MAX_START_OTP_ATTEMPTS } },
+      ],
+    },
+    {
+      $set: {
+        start_attempts: 0,
+        start_locked_until: null,
+        ...(fresh && { start_otp: fresh.otp, start_otp_salt: fresh.salt, start_otp_hash: fresh.hash }),
+      },
+    },
+    { new: true }
+  );
+  if (reset && fresh) {
+    await notify(reset.user_id, {
+      title: 'New start OTP',
+      body: `Start OTP: ${fresh.otp}. Tell it to the Guruji to begin the pooja`,
+      data: { booking_id: String(reset._id), start_otp: fresh.otp },
+    });
+  }
+  return reset;
+}
+
+/** Background / list helper: unlock every booking whose lock has ended (optionally only for one person). */
+export async function resetExpiredStartLocks(filter = {}) {
+  const rows = await Booking.find({ status: S.CONFIRMED, start_locked_until: { $lte: new Date() }, ...filter })
+    .select('_id')
+    .limit(100)
+    .lean();
+  for (const { _id } of rows) await unlockStartOtpIfDue(_id);
+  return rows.length;
+}
 
 const loadMine = async (id, userId, select = '') => {
   const q = Booking.findById(id);
@@ -801,7 +914,7 @@ const loadMine = async (id, userId, select = '') => {
 
 // ---------------------------------------------------------------- create
 export async function createBooking(user, body) {
-    const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
+  const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
 
   assertDateBookable(date);
   if (slotTooSoon(date, slot))
@@ -827,19 +940,20 @@ export async function createBooking(user, body) {
 
   // Housekeeping + abuse guard
   await releaseExpiredLocks({ guruji_id, date, slot });
-  await releaseExpiredLocks({ user_id: user._id }); // their other expired locks must not count against the limit
-  const pending = await Booking.countDocuments({ user_id: user._id, status: S.PENDING_PAYMENT });
-  if (pending >= BOOKING_LIMITS.MAX_PENDING_PER_USER)
-    throw ApiError.tooMany('You have unpaid bookings. Complete or cancel them first');
 
   if (await AvailabilityBlock.exists({ guruji_id, date, slot: { $in: [slot, BLOCK_SLOTS.FULL] } }))
     throw ApiError.conflict('This Guruji is not available on the selected date and slot');
 
   // ---- price snapshot ----
   const dakshina = with_samagri ? offer.fee_with_samagri : offer.fee_without_samagri;
-  
-  const advance_token = pay_advance === false ? 0 : Math.min(settings.advance_token, dakshina);
-  const convenience_fee = pay_advance === false ? 0 : settings.convenience_fee;
+
+  // Normally the family chooses COD or ONLINE later, on verify-payment. The legacy flag pay_advance=false ("pay later") means COD up front.
+  const method = pay_advance === false ? PAYMENT_METHOD.COD : PAYMENT_METHOD.ONLINE;
+  const isCod = method === PAYMENT_METHOD.COD;
+
+  // COD: nothing is charged online. The whole dakshina is paid to the Guruji after the pooja.
+  const advance_token = isCod ? 0 : Math.min(settings.advance_token, dakshina);
+  const convenience_fee = isCod ? 0 : settings.convenience_fee;
   const pay_online = advance_token + convenience_fee;
 
   let booking;
@@ -855,6 +969,7 @@ export async function createBooking(user, body) {
       address,
       notes,
       price_snapshot: { dakshina, advance_token, convenience_fee, pay_online, balance_due: dakshina - advance_token },
+      payment: { method },
       status: S.PENDING_PAYMENT,
       slot_active: true,
       lock_expires_at: new Date(Date.now() + env.SLOT_LOCK_MINUTES * 60 * 1000),
@@ -863,6 +978,12 @@ export async function createBooking(user, body) {
     // The unique partial index decided: someone else holds this slot
     if (err.code === 11000) throw ApiError.conflict('Sorry, this slot was just booked by someone else');
     throw err;
+  }
+
+  // Cash on delivery chosen up front: no order, no checkout, the request goes straight to the Guruji
+  if (isCod) {
+    const confirmed = await confirmCod(booking);
+    return { booking: await serializeDetail(confirmed, user), checkout: null };
   }
 
   // Nothing to collect online (both fees configured as 0): confirm straight away
@@ -975,9 +1096,109 @@ export async function markPaid(booking, { payment_id, source }) {
   throw ApiError.conflict('The slot is no longer available. Your payment will be refunded');
 }
 
-export async function verifyPayment(user, id, { razorpay_order_id, razorpay_payment_id, razorpay_signature }) {
+// ---------------------------------------------------------------- cash on delivery ("pay later")
+/**
+ * The family chose to pay the Guruji in cash: NOTHING is charged online (no advance token, no convenience fee).
+ * PENDING_PAYMENT -> AWAITING_GURUJI in one atomic step, the price snapshot is rewritten to "all of the dakshina is due to the Guruji".
+ * Idempotent: a double tap returns the booking as it is. Used by verify-payment (payment_method COD) and by POST /bookings with the legacy pay_advance=false.
+ */
+export async function confirmCod(booking) {
+  const dakshina = booking.price_snapshot.dakshina;
+  const confirmed = await Booking.findOneAndUpdate(
+    {
+      _id: booking._id,
+      user_id: booking.user_id,
+      status: S.PENDING_PAYMENT,
+      lock_expires_at: { $gt: new Date() }, // no money is at stake, so an expired hold is never revived
+      'payment.status': P.CREATED,
+    },
+    {
+      $set: {
+        status: S.AWAITING_GURUJI,
+        accept_expires_at: acceptDeadline(),
+        lock_expires_at: null,
+        'payment.method': PAYMENT_METHOD.COD,
+        'payment.status': P.COD_PENDING,
+        'price_snapshot.advance_token': 0,
+        'price_snapshot.convenience_fee': 0,
+        'price_snapshot.pay_online': 0,
+        'price_snapshot.balance_due': dakshina,
+      },
+    },
+    { new: true }
+  );
+
+  if (confirmed) {
+    await onCodChosen(confirmed);
+    return confirmed;
+  }
+
+  const current = await Booking.findById(booking._id);
+  if (!current) throw ApiError.notFound('Booking not found');
+  const sent = [S.AWAITING_GURUJI, S.CONFIRMED, S.STARTED, S.COMPLETED].includes(current.status);
+  if (sent && current.payment?.method === PAYMENT_METHOD.COD) return current; // duplicate tap
+  if (sent) throw ApiError.conflict('This booking is already paid online');
+  if (current.status === S.EXPIRED || current.status === S.PENDING_PAYMENT)
+    throw ApiError.conflict('The slot hold has expired. Please book again');
+  throw ApiError.conflict(`Booking is ${current.status}, the payment method cannot be chosen`);
+}
+
+async function onCodChosen(booking) {
+  // The gateway order created at booking time will never be used
+  await Payment.updateMany(
+    { booking_id: booking._id, type: 'ORDER', status: 'CREATED' },
+    { $set: { status: 'CANCELLED', note: 'family chose cash on delivery' } }
+  );
+  await payments.logPayment({
+    booking_id: booking._id,
+    user_id: booking.user_id,
+    type: 'PAYMENT',
+    provider: 'cod',
+    order_id: booking.payment.order_id,
+    amount: booking.price_snapshot.dakshina, // rupees the Guruji has to collect
+    status: 'COD_PENDING',
+    note: 'cash on delivery: nothing charged online',
+  });
+  await Promise.all([
+    notify(booking.guruji_id, {
+      title: 'New booking request (cash payment)',
+      body: `New pooja request on ${booking.date}. The family will pay ₹${booking.price_snapshot.dakshina} to you directly. Please accept within ${BOOKING_LIMITS.ACCEPT_WINDOW_MINUTES / 60} hours`,
+      data: { booking_id: String(booking._id) },
+    }),
+    notify(booking.user_id, {
+      title: 'Request sent to the Guruji',
+      body: `Nothing was charged. Pay ₹${booking.price_snapshot.dakshina} to the Guruji after the pooja on ${booking.date}. Waiting for the Guruji to confirm`,
+      data: { booking_id: String(booking._id) },
+    }),
+  ]);
+}
+
+/**
+ * Money was captured online for a booking that is already cash-on-delivery (double device, slow network, webhook after the
+ * user switched to COD). Nobody should be charged twice for one pooja, so give it straight back. Idempotent per payment id.
+ */
+async function refundStrayCapture(booking, { payment_id, order_id, amount }) {
+  if (await Payment.exists({ type: 'REFUND', payment_id, status: 'REFUNDED' })) return true;
+  const r = await payments.refund({
+    booking: { _id: booking._id, user_id: booking.user_id, payment: { order_id, payment_id } },
+    amount,
+    note: 'paid online after cash on delivery was chosen',
+  });
+  return r.ok;
+}
+
+export async function verifyPayment(user, id, body) {
   const booking = await Booking.findOne({ _id: id, user_id: user._id });
   if (!booking) throw ApiError.notFound('Booking not found');
+
+  // Choice 1: cash on delivery. No gateway involved.
+  if (body.payment_method === PAYMENT_METHOD.COD) {
+    const confirmed = await confirmCod(booking);
+    return serializeDetail(confirmed, user);
+  }
+
+  // Choice 2: online. The Razorpay signature proves the money was paid.
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;
   if (booking.payment.order_id !== razorpay_order_id) throw ApiError.badRequest('Order does not belong to this booking');
 
   const ok = payments.verifyCheckoutSignature({
@@ -986,6 +1207,13 @@ export async function verifyPayment(user, id, { razorpay_order_id, razorpay_paym
     signature: razorpay_signature,
   });
   if (!ok) throw ApiError.badRequest('Payment signature verification failed');
+
+  if (booking.payment.method === PAYMENT_METHOD.COD) {
+    // genuine online payment, but this booking was already switched to cash: refund it instead of keeping it
+    const order = await Payment.findOne({ booking_id: booking._id, type: 'ORDER', order_id: razorpay_order_id }).lean();
+    if (order) await refundStrayCapture(booking, { payment_id: razorpay_payment_id, order_id: razorpay_order_id, amount: order.amount });
+    throw ApiError.conflict('This booking is set to cash on delivery. Your online payment will be refunded');
+  }
 
   const confirmed = await markPaid(booking, { payment_id: razorpay_payment_id, source: 'app' });
   return serializeDetail(confirmed, user);
@@ -1001,6 +1229,11 @@ export async function handleRazorpayWebhook({ rawBody, signature, event }) {
 
   const booking = await Booking.findOne({ 'payment.order_id': entity.order_id });
   if (!booking) return { handled: await handleSubscriptionWebhook(entity) }; // not a booking: maybe a Guruji plan purchase
+  if (booking.payment.method === PAYMENT_METHOD.COD) {
+    // the family switched to cash on delivery, but a capture for the old order still arrived: give it back
+    const refunded = await refundStrayCapture(booking, { payment_id: entity.id, order_id: entity.order_id, amount: entity.amount / 100 });
+    return { handled: refunded };
+  }
   if (entity.amount !== booking.price_snapshot.pay_online * 100) {
     console.error('Webhook amount mismatch', entity.order_id, entity.amount);
     return { handled: false };
@@ -1028,6 +1261,7 @@ function listItem(b, viewerIsGuruji) {
     locality: b.locality_id && { id: b.locality_id._id, name: b.locality_id.name },
     counterparty: personBrief(other),
     price_snapshot: b.price_snapshot,
+    payment_method: b.payment?.method || PAYMENT_METHOD.ONLINE,
     needs_reassignment: b.needs_reassignment || undefined,
     guruji_arrived: b.status === S.CONFIRMED ? !!b.arrived_at : undefined,
     // family only: shown from the moment the Guruji taps "arrived: yes" until he starts the pooja with it
@@ -1039,6 +1273,7 @@ function listItem(b, viewerIsGuruji) {
 export async function listMyBookings(user, query) {
   const pg = getPagination(query);
   const isGuruji = user.role === ROLES.GURUJI;
+  await resetExpiredStartLocks(isGuruji ? { guruji_id: user._id } : { user_id: user._id });
   const filter = isGuruji ? { guruji_id: user._id, status: { $nin: [S.PENDING_PAYMENT, S.EXPIRED] } } : { user_id: user._id };
   if (query.status) {
     filter.status = isGuruji ? { $in: [query.status], $nin: [S.PENDING_PAYMENT, S.EXPIRED] } : query.status;
@@ -1061,6 +1296,7 @@ export async function listMyBookings(user, query) {
 
 /** Booking detail with privacy rules applied for whoever is looking */
 export async function serializeDetail(booking, viewer) {
+  await unlockStartOtpIfDue(booking._id);
   const b = await Booking.findById(booking._id)
     .select('+start_otp +start_otp_salt +start_otp_hash')
     .populate('pooja_id', 'name samagri_items')
@@ -1090,6 +1326,7 @@ export async function serializeDetail(booking, viewer) {
     },
     price_snapshot: b.price_snapshot,
     payment: {
+      method: b.payment.method || PAYMENT_METHOD.ONLINE,
       status: b.payment.status,
       refunded_amount: b.payment.refunded_amount || 0,
       refund_failed: b.payment.refund_failed || undefined,
@@ -1113,6 +1350,11 @@ export async function serializeDetail(booking, viewer) {
   if (b.status === S.CONFIRMED) {
     const arrived = !!b.arrived_at;
     out.guruji_arrived = arrived;
+    if (arrived) {
+      const locked = b.start_locked_until && new Date(b.start_locked_until) > new Date();
+      out.start_locked_until = locked ? b.start_locked_until : undefined; // Guruji is locked out until then
+      out.start_attempts_left = locked ? 0 : Math.max(BOOKING_LIMITS.MAX_START_OTP_ATTEMPTS - (b.start_attempts || 0), 0);
+    }
     if (viewerIsGuruji) {
       // Step 1: "Have you arrived at the location?" -> POST /bookings/:id/arrived { arrived: true }.
       // Step 2: once arrived, he types what the family tells him into POST /bookings/:id/start.
@@ -1132,14 +1374,6 @@ export async function getBooking(user, id) {
   if (String(b.guruji_id) === String(user._id) && [S.PENDING_PAYMENT, S.EXPIRED].includes(b.status))
     throw ApiError.notFound('Booking not found');
   return serializeDetail(b, user);
-}
-
-export async function getStartOtp(user, id) {
-  const b = await Booking.findOne({ _id: id, user_id: user._id }).select('+start_otp');
-  if (!b) throw ApiError.notFound('Booking not found');
-  if (b.status !== S.CONFIRMED)
-    throw ApiError.conflict(`OTP is available only for a CONFIRMED booking. This booking is ${b.status}`);
-  return { booking_id: b._id, status: b.status, date: b.date, slot: b.slot, start_otp: b.start_otp };
 }
 
 // ---------------------------------------------------------------- cancel
@@ -1199,7 +1433,8 @@ export async function cancelBooking(user, id, reason) {
         },
       }
     );
-  } else if (!wasPaid) {
+  } else if (!wasPaid || b.payment?.method === PAYMENT_METHOD.COD) {
+    // nothing was ever collected online (unpaid lock, or cash on delivery): the payment is void
     await Booking.updateOne({ _id: cancelled._id }, { $set: { 'payment.status': P.FAILED } });
   }
   await Booking.updateOne({ _id: cancelled._id }, { $set: { accept_expires_at: null } });
@@ -1255,7 +1490,7 @@ export async function markArrival(user, id, { arrived }) {
   const otp = newOtp();
   const updated = await Booking.findOneAndUpdate(
     { _id: id, guruji_id: user._id, status: S.CONFIRMED, arrived_at: null },
-    { $set: { arrived_at: new Date(), start_otp: otp.otp, start_otp_salt: otp.salt, start_otp_hash: otp.hash, start_attempts: 0 } },
+    { $set: { arrived_at: new Date(), start_otp: otp.otp, start_otp_salt: otp.salt, start_otp_hash: otp.hash, start_attempts: 0, start_locked_until: null } },
     { new: true }
   );
   if (!updated) return serializeDetail(await Booking.findById(id), user); // lost a race with a double tap or a cancel
@@ -1275,17 +1510,27 @@ export async function markArrival(user, id, { arrived }) {
  * start_otp is null until the Guruji taps "arrived: yes"; then the same OTP every call until the pooja starts.
  */
 export async function getStartOtp(user, id) {
+  await unlockStartOtpIfDue(id);
   const b = await Booking.findOne({ _id: id, user_id: user._id }).select('+start_otp').lean();
   if (!b) throw ApiError.notFound('Booking not found');
   const show = b.status === S.CONFIRMED && !!b.arrived_at && !!b.start_otp;
-  return { booking_id: b._id, status: b.status, guruji_arrived: !!b.arrived_at, start_otp: show ? b.start_otp : null };
+  const locked = b.start_locked_until && new Date(b.start_locked_until) > new Date();
+  return {
+    booking_id: b._id,
+    status: b.status,
+    guruji_arrived: !!b.arrived_at,
+    start_otp: show ? b.start_otp : null,
+    start_locked_until: locked ? b.start_locked_until : null,
+  };
 }
+
 /**
  * GET /bookings/:id/arrived  -  "has the Guruji arrived?" for either side.
  * Customer: { guruji_arrived, arrived_at, start_otp }  (start_otp only from "arrived: yes" until the pooja starts)
  * Guruji:   { guruji_arrived, arrived_at, arrival_confirmation_required, start_otp_required }  (never the OTP)
  */
 export async function getArrival(user, id) {
+  await unlockStartOtpIfDue(id);
   const b = await Booking.findById(id).select('+start_otp').lean();
   if (!b || !isParticipant(b, user._id)) throw ApiError.notFound('Booking not found');
   const isGuruji = String(b.guruji_id) === String(user._id);
@@ -1302,10 +1547,16 @@ export async function getArrival(user, id) {
   }
   return out;
 }
+
 /** Full refund of the online payment for a request that never became CONFIRMED. Never throws. */
 async function refundUnaccepted(booking, note) {
   const amount = booking.price_snapshot.pay_online;
-  if (amount <= 0) return;
+  if (amount <= 0) {
+    // cash on delivery: there is nothing to give back, just close the payment
+    if (booking.payment?.method === PAYMENT_METHOD.COD)
+      await Booking.updateOne({ _id: booking._id }, { $set: { 'payment.status': P.FAILED } });
+    return;
+  }
   const r = await payments.refund({ booking, amount, note });
   await Booking.updateOne(
     { _id: booking._id },
@@ -1377,17 +1628,27 @@ export async function expireUnaccepted() {
 
 // ---------------------------------------------------------------- start / complete / review
 export async function startBooking(user, id, { otp, started_at }) {
+  await unlockStartOtpIfDue(id); // cooldown over? attempts are reset BEFORE the OTP is checked
   const b = await Booking.findOne({ _id: id, guruji_id: user._id }).select('+start_otp');
   if (!b) throw ApiError.notFound('Booking not found');
   if (b.status !== S.CONFIRMED) throw ApiError.conflict(`Booking is ${b.status}, it cannot be started`);
   if (!b.arrived_at || !b.start_otp) throw ApiError.conflict('Confirm that you have arrived at the location first');
-  if (b.start_attempts >= BOOKING_LIMITS.MAX_START_OTP_ATTEMPTS)
-    throw ApiError.tooMany('Too many wrong OTP attempts. Please contact support');
+  if (b.start_locked_until && b.start_locked_until > new Date()) throw startLockedError(b.start_locked_until);
 
   if (!sameOtp(otp, b.start_otp)) {
-    const upd = await Booking.findOneAndUpdate({ _id: b._id }, { $inc: { start_attempts: 1 } }, { new: true });
-    const left = BOOKING_LIMITS.MAX_START_OTP_ATTEMPTS - upd.start_attempts;
-    throw ApiError.badRequest(`Incorrect OTP. ${Math.max(left, 0)} attempt(s) left`);
+    const max = BOOKING_LIMITS.MAX_START_OTP_ATTEMPTS;
+    const lockUntil = new Date(Date.now() + BOOKING_LIMITS.START_OTP_LOCK_MINUTES * 60 * 1000);
+    // one atomic step: count the wrong try and, if it was the last allowed one, start the lock
+    const upd = await Booking.findOneAndUpdate(
+      { _id: b._id, status: S.CONFIRMED },
+      [
+        { $set: { start_attempts: { $add: [{ $ifNull: ['$start_attempts', 0] }, 1] } } },
+        { $set: { start_locked_until: { $cond: [{ $gte: ['$start_attempts', max] }, lockUntil, '$start_locked_until'] } } },
+      ],
+      { new: true }
+    );
+    if (upd?.start_locked_until && upd.start_attempts >= max) throw startLockedError(upd.start_locked_until);
+    throw ApiError.badRequest(`Incorrect OTP. ${Math.max(max - (upd?.start_attempts ?? 0), 0)} attempt(s) left`);
   }
 
   // The Guruji app may have verified offline; accept its timestamp only if it is believable
@@ -1446,6 +1707,7 @@ export async function reviewBooking(user, id, { rating, comment }) {
   );
   return serializeDetail(reviewed, user);
 }
+
 /** GET /bookings/:id/review  -  the review of one booking, for the customer or the Guruji */
 export async function getBookingReview(user, id) {
   const b = await Booking.findById(id).select('user_id guruji_id status review').lean();
@@ -1464,6 +1726,7 @@ export async function getBookingReview(user, id) {
     review,
   };
 }
+
 // ---------------------------------------------------------------- admin
 export async function reassignBooking(adminId, id, { guruji_id, reason }) {
   const b = await Booking.findById(id);
@@ -1487,7 +1750,7 @@ export async function reassignBooking(adminId, id, { guruji_id, reason }) {
     updated = await Booking.findOneAndUpdate(
       { _id: b._id, status: S.CONFIRMED, guruji_id: b.guruji_id },
       {
-        $set: { guruji_id, needs_reassignment: false, arrived_at: null, start_attempts: 0 },
+        $set: { guruji_id, needs_reassignment: false, arrived_at: null, start_attempts: 0, start_locked_until: null },
         $unset: { start_otp: '', start_otp_salt: '', start_otp_hash: '' },
         $push: {
           reassignments: { from_guruji_id: b.guruji_id, to_guruji_id: guruji_id, by: adminId, reason: reason || '', at: new Date() },

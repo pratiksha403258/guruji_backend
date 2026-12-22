@@ -60,13 +60,19 @@ const gurujiFilters = {
 export const searchSchema = z.object({
   body: emptyObj,
   query: z.object({
-    pooja_id: objectId,
-    locality_id: objectId,
-    date: dateStr,
-    slot: z.enum(Object.values(SLOTS)),
+    pooja_id: objectId.optional(),
+    locality_id: objectId.optional(),
+    date: dateStr.optional(),
+    slot: z.enum(Object.values(SLOTS)).optional(),
     ...gurujiFilters,
     ...pageQuery,
-  }),
+  }).refine(
+    (q) => q.pooja_id || (q.max_fee === undefined && q.sort !== 'price_low' && q.sort !== 'price_high'),
+    {
+      message: 'pooja_id is required to filter or sort by price',
+      path: ['pooja_id'],
+    }
+  ),
   params: emptyObj,
 });
 

@@ -138,7 +138,7 @@
 
 // // ---------------- poojas offered ----------------
 // export async function listMyPoojas(userId) {
-//   const rows = await GurujiPooja.find({ guruji_id: userId }).populate('pooja_id', 'name category icon_url is_active').lean();
+//   const rows = await GurujiPooja.find({ guruji_id: userId }).populate('pooja_id', 'name category icon_url is_active is_custom').lean();
 //   return rows
 //     .filter((r) => r.pooja_id)
 //     .map((r) => ({
@@ -146,6 +146,7 @@
 //       name: r.pooja_id.name,
 //       category: r.pooja_id.category,
 //       icon_url: r.pooja_id.icon_url,
+//       is_custom: !!r.pooja_id.is_custom,
 //       fee_without_samagri: r.fee_without_samagri,
 //       fee_with_samagri: r.fee_with_samagri,
 //       duration_min: r.duration_min,
@@ -156,6 +157,8 @@
 // export async function upsertMyPooja(userId, poojaId, body) {
 //   const pooja = await Pooja.findOne({ _id: poojaId, is_active: true }).lean();
 //   if (!pooja) throw ApiError.notFound('Pooja not found');
+//   // a custom pooja belongs to the Guruji who created it
+//   if (pooja.is_custom && String(pooja.created_by) !== String(userId)) throw ApiError.notFound('Pooja not found');
 
 //   const existing = await GurujiPooja.findOne({ guruji_id: userId, pooja_id: poojaId });
 //   const merged = {
@@ -180,6 +183,72 @@
 //     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
 //   );
 //   return { pooja_id: poojaId, name: pooja.name, ...pickFees(doc) };
+// }
+
+// const MAX_CUSTOM_POOJAS = 20;
+
+// /** Guruji adds his own pooja (not in the admin list) together with its fees. */
+// export async function createCustomPooja(userId, body) {
+//   const { name_en, name_mr, category, samagri_items, fee_without_samagri, fee_with_samagri, duration_min } = body;
+
+//   if (fee_with_samagri < fee_without_samagri)
+//     throw ApiError.badRequest('Fee with samagri cannot be lower than fee without samagri');
+//   const settings = await getSettings();
+//   if (fee_without_samagri < settings.advance_token)
+//     throw ApiError.badRequest(`Fee must be at least ₹${settings.advance_token} (the advance token)`);
+
+//   // already in the admin list? then he should add that one instead
+//   const escaped = name_en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+//   const inCatalog = await Pooja.exists({ is_custom: { $ne: true }, 'name.en': new RegExp(`^${escaped}$`, 'i') });
+//   if (inCatalog) throw ApiError.conflict('This pooja is already in the pooja list. Add it from the list instead');
+
+//   const count = await Pooja.countDocuments({ created_by: userId, is_custom: true });
+//   if (count >= MAX_CUSTOM_POOJAS) throw ApiError.badRequest(`You can add up to ${MAX_CUSTOM_POOJAS} custom poojas`);
+
+//   let pooja;
+//   try {
+//     pooja = await Pooja.create({
+//       name: { en: name_en, mr: name_mr || '' },
+//       category: category || 'Custom',
+//       samagri_items: (samagri_items || []).map((s) => ({ name: { en: s.name, mr: '' }, qty: s.qty || '' })),
+//       is_custom: true,
+//       created_by: userId,
+//     });
+//   } catch (err) {
+//     if (err.code === 11000) throw ApiError.conflict('You have already added a pooja with this name');
+//     throw err;
+//   }
+
+//   try {
+//     const doc = await GurujiPooja.create({
+//       guruji_id: userId,
+//       pooja_id: pooja._id,
+//       fee_without_samagri,
+//       fee_with_samagri,
+//       duration_min: duration_min ?? 60,
+//     });
+//     return { pooja_id: pooja._id, name: pooja.name, category: pooja.category, is_custom: true, ...pickFees(doc) };
+//   } catch (err) {
+//     await Pooja.deleteOne({ _id: pooja._id }); // do not leave a pooja without fees
+//     throw err;
+//   }
+// }
+
+// /** Remove a custom pooja. If it already has bookings it is only hidden (is_active=false) so old bookings stay intact. */
+// export async function deleteCustomPooja(userId, poojaId) {
+//   const pooja = await Pooja.findOne({ _id: poojaId, is_custom: true, created_by: userId });
+//   if (!pooja) throw ApiError.notFound('Custom pooja not found');
+
+//   const used = await Booking.exists({ pooja_id: poojaId });
+//   if (used) {
+//     await Promise.all([
+//       Pooja.updateOne({ _id: poojaId }, { $set: { is_active: false } }),
+//       GurujiPooja.updateOne({ guruji_id: userId, pooja_id: poojaId }, { $set: { is_active: false } }),
+//     ]);
+//     return { deleted: false, hidden: true };
+//   }
+//   await Promise.all([Pooja.deleteOne({ _id: poojaId }), GurujiPooja.deleteOne({ guruji_id: userId, pooja_id: poojaId })]);
+//   return { deleted: true, hidden: false };
 // }
 
 // const pickFees = (d) => ({
@@ -233,6 +302,7 @@
 // }
 
 
+
 import { User } from '../models/User.model.js';
 import { GurujiProfile } from '../models/GurujiProfile.model.js';
 import { GurujiPooja } from '../models/GurujiPooja.model.js';
@@ -241,7 +311,8 @@ import { Locality } from '../models/Locality.model.js';
 import { AvailabilityBlock } from '../models/AvailabilityBlock.model.js';
 import { Booking } from '../models/Booking.model.js';
 import { ApiError } from '../utils/ApiError.js';
-import { KYC_STATUS, BLOCK_SLOTS } from '../config/constants.js';
+import { KYC_STATUS, BLOCK_SLOTS, ROLES } from '../config/constants.js';
+import { notify } from './notification.service.js';
 import { addDays, monthRange, todayIST } from '../utils/date.js';
 import { BOOKING_LIMITS } from '../config/constants.js';
 import { computeProfileCompletion } from './auth.service.js';
@@ -335,6 +406,28 @@ export async function saveProfile(userId, body, photoFile) {
   return getMyGurujiState(userId).then((s) => ({ ...s, profile: serializeProfile(profile) }));
 }
 
+/** Tell every active admin that a Guruji is waiting in the KYC approval queue. Never breaks the upload. */
+async function notifyAdminsKycSubmitted(userId) {
+  try {
+    const [guruji, admins] = await Promise.all([
+      User.findById(userId).select('full_name phone').lean(),
+      User.find({ role: ROLES.ADMIN, is_active: true }).select('_id').lean(),
+    ]);
+    const who = guruji?.full_name || guruji?.phone || 'A Guruji';
+    await Promise.all(
+      admins.map((a) =>
+        notify(a._id, {
+          title: 'New KYC submitted',
+          body: `${who} uploaded KYC documents and is waiting for your approval`,
+          data: { type: 'KYC_SUBMITTED', guruji_id: String(userId) },
+        })
+      )
+    );
+  } catch (err) {
+    console.error('admin KYC notification failed', err.message);
+  }
+}
+
 export async function submitKyc(userId, files) {
   const aadhaar = files?.aadhaar?.[0];
   if (!aadhaar) throw ApiError.badRequest('Aadhaar image is required');
@@ -368,6 +461,7 @@ export async function submitKyc(userId, files) {
 
   await User.updateOne({ _id: userId }, { $set: { kyc_status: KYC_STATUS.PENDING } });
   await refreshCompletionFlag(userId);
+  await notifyAdminsKycSubmitted(userId);
   return getMyGurujiState(userId);
 }
 
