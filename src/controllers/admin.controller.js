@@ -5,6 +5,9 @@ import * as master from '../services/master.service.js';
 import * as settings from '../services/settings.service.js';
 import * as bookings from '../services/booking.service.js';
 
+import * as authService from '../services/auth.service.js';
+
+
 export const dashboard = asyncHandler(
   async (_req, res) => ApiResponse
   (res, 200,
@@ -67,3 +70,13 @@ export const reassign = asyncHandler(async (req, res) =>
     req.user._id, req.params.id, req.body), 
     'Booking reassigned')
 );
+
+
+export const logout = asyncHandler(async (req, res) => {
+  const result = await authService.adminLogout({
+    refresh_token: req.body?.refresh_token,
+    userId: req.user._id,
+    allDevices: req.body?.all_devices === true,
+  });
+  return ApiResponse(res, 200, result, 'Admin logged out');
+});
