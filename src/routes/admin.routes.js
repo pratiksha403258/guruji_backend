@@ -274,5 +274,16 @@ router.get('/bookings', validate(v.adminBookingsSchema), c.listBookings);
  *       200: { description: Booking reassigned }
  */
 router.post('/bookings/:id/reassign', validate(v.reassignSchema), c.reassign);
+router.post(
+  '/logout',
+  validate(v.adminLogoutSchema),      // requires refresh_token, optional all_devices
+  c.logout                             // single session (or all if all_devices=true)
+);
+
+router.post(
+  '/logout-all',
+  validate(v.adminLogoutAllSchema),
+  c.logout                             // all_devices true → revoke every session
+);
 
 export default router;

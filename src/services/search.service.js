@@ -192,6 +192,8 @@ export async function listGurujis({ pooja_id, locality_id, q, ...rest }) {
   const { rows, total } = await pageProfiles({ filter, f, pg, offerBy });
   const items = rows.map((p) => card({ ...p, user_id: p.user_id._id }, p.user_id, offerBy.get(String(p.user_id._id))));
   return paged(items, total, pg);
+<<<<<<< HEAD
+=======
 }
 
 /** Reviews of one Guruji, newest first, with rating summary (customers: publicOnly = true, the Guruji himself: false). */

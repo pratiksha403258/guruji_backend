@@ -292,3 +292,22 @@ export async function listBookings({ status, date, guruji_id, needs_reassignment
     pg
   );
 }
+
+export async function adminLogout({ refresh_token, userId, allDevices = false }) {
+  if (allDevices) {
+    const res = await RefreshToken.updateMany(
+      { user_id: userId, is_revoked: false },
+      { is_revoked: true }
+    );
+    return { revoked_sessions: res.modifiedCount ?? 0 };
+  }
+
+  if (!refresh_token) throw ApiError.badRequest('refresh_token is required');
+
+  const res = await RefreshToken.updateOne(
+    { token_hash: hashToken(refresh_token), user_id: userId, is_revoked: false },
+    { is_revoked: true }
+  );
+  if (res.matchedCount === 0) throw ApiError.unauthorized('Refresh token not recognised');
+  return { revoked_sessions: 1 };
+}
