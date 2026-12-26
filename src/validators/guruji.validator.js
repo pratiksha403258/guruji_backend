@@ -79,7 +79,7 @@ export const availabilityQuerySchema = z.object({
 });
 
 export const addBlockSchema = z.object({
-  body: z.object({ date: dateStr, slot: z.enum(Object.values(BLOCK_SLOTS)) }),
+  body: z.object({ date: dateStr, slot: z.enum(Object.values(BLOCK_SLOTS)), note: z.string().trim().max(300).optional() }),
   query: emptyObj,
   params: emptyObj,
 });

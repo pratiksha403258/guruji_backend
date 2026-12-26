@@ -68,6 +68,10 @@ export const createCustomPooja = asyncHandler(async (req, res) =>
   ApiResponse(res, 201, await g.createCustomPooja(req.user._id, req.body), 'Custom pooja added')
 );
 
+export const listCustomPoojas = asyncHandler(async (req, res) =>
+  ApiResponse(res, 200, await g.listCustomPoojas(req.user._id), 'Custom poojas')
+);
+
 export const deleteCustomPooja = asyncHandler(async (req, res) => {
   const r = await g.deleteCustomPooja(req.user._id, req.params.poojaId);
   return ApiResponse(res, 200, r, r.deleted ? 'Custom pooja deleted' : 'Pooja hidden (it has bookings)');

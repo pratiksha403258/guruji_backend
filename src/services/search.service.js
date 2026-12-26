@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 import { GurujiProfile } from '../models/GurujiProfile.model.js';
 import { GurujiPooja } from '../models/GurujiPooja.model.js';
@@ -113,7 +112,7 @@ export async function getPublicGuruji(id) {
   if (!profile?.user_id) throw ApiError.notFound('Guruji not found');
 
   const [offers, reviews, localities] = await Promise.all([
-  GurujiPooja.find({ guruji_id: id, is_active: true }).populate('pooja_id', 'name category icon_url is_active is_custom').lean(),
+    GurujiPooja.find({ guruji_id: id, is_active: true }).populate('pooja_id', 'name category icon_url is_active is_custom').lean(),
     Booking.find({ guruji_id: id, 'review.rating': { $exists: true } })
       .sort({ 'review.created_at': -1 })
       .limit(10)
@@ -195,6 +194,7 @@ export async function listGurujis({ pooja_id, locality_id, q, ...rest }) {
   return paged(items, total, pg);
 
 }
+
 /** Reviews of one Guruji, newest first, with rating summary (customers: publicOnly = true, the Guruji himself: false). */
 export async function listGurujiReviews(gurujiId, q = {}, { publicOnly = true } = {}) {
   const pg = getPagination(q);
@@ -236,5 +236,4 @@ export async function listGurujiReviews(gurujiId, q = {}, { publicOnly = true } 
     summary: { rating_avg: profile.rating_avg, rating_count: profile.rating_count, distribution },
     ...paged(items, total, pg),
   };
-
 }

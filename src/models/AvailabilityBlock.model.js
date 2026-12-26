@@ -8,6 +8,7 @@ const availabilityBlockSchema = new Schema(
     guruji_id: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ }, // IST calendar date
     slot: { type: String, enum: Object.values(BLOCK_SLOTS), required: true },
+    note: { type: String, trim: true, maxlength: 300, default: '' },
   },
   { timestamps: true }
 );
