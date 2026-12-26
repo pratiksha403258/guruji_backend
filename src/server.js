@@ -5,7 +5,6 @@ import { connectDB, disconnectDB } from './config/db.js';
 import { startMarathiNamesJob } from './jobs/fillMarathiNames.js';
 import { startSlotReleaseJob } from './jobs/slotRelease.job.js';
 
-
 async function bootstrap() {
   await connectDB();
   startMarathiNamesJob();
@@ -14,6 +13,10 @@ async function bootstrap() {
   const server = http.createServer(app);
   server.listen(env.PORT, () => {
     console.log(`Server running on http://localhost:${env.PORT}${env.API_PREFIX}  [${env.NODE_ENV}]`);
+    if (!env.isProd || env.SWAGGER_ENABLED) {
+      console.log(`Swagger docs:  http://localhost:${env.PORT}/api-docs`);
+      console.log(`OpenAPI JSON:  http://localhost:${env.PORT}/api-docs.json`);
+    }
     console.log(`OTP: ${env.OTP_MODE}${env.OTP_MODE === 'static' ? ` (fixed OTP ${env.STATIC_OTP})` : ''} | Payments: ${env.PAYMENT_MODE}`);
   });
 
@@ -27,7 +30,7 @@ async function bootstrap() {
       await disconnectDB();
       process.exit(0);
     });
-    setTimeout(() => process.exit(1), 10000).unref(); 
+    setTimeout(() => process.exit(1), 10000).unref();
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -1,36 +1,39 @@
-// import { User } from '../models/User.model.js';
-
-// /**
-//  * Push / WhatsApp hook. Every business event calls notify(); plug FCM + WhatsApp in here later.
-//  * Failures must never break the API call that triggered them.
-//  */
-// export async function notify(userId, { title, body, data = {} }) {
-//   try {
-//     const user = await User.findById(userId).select('fcm_token phone').lean();
-//     if (!user) return;
-//     // TODO: send via firebase-admin using user.fcm_token, and WhatsApp via provider API
-//     if (process.env.NODE_ENV !== 'test') console.log(`[notify] -> ${userId}: ${title} | ${body}`, data);
-//   } catch (err) {
-//     console.error('notify failed', err.message);
-//   }
-// }
-
-
 import { User } from '../models/User.model.js';
+import { Notification } from '../models/Notification.model.js';
 import { indianDatesInText } from '../utils/date.js';
 
-/**
- * Push / WhatsApp hook. Every business event calls notify(); plug FCM + WhatsApp in here later.
- * Failures must never break the API call that triggered them.
- */
+let messaging; // undefined = not tried yet, null = not configured
+async function getPush() {
+  if (messaging !== undefined) return messaging;
+  messaging = null;
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT) return messaging;
+  try {
+    const { initializeApp, cert } = await import('firebase-admin/app');
+    const { getMessaging } = await import('firebase-admin/messaging');
+    initializeApp({ credential: cert(process.env.FIREBASE_SERVICE_ACCOUNT) });
+    messaging = getMessaging();
+  } catch (err) {
+    console.error('firebase init failed', err.message);
+  }
+  return messaging;
+}
+
+/** Saves to the in-app inbox and sends an FCM push. Never breaks the calling API. */
 export async function notify(userId, { title, body, data = {} }) {
-  title = indianDatesInText(title); // dates in messages read as 31-12-2026
+  title = indianDatesInText(title);
   body = indianDatesInText(body);
   try {
-    const user = await User.findById(userId).select('fcm_token phone').lean();
+    const user = await User.findById(userId).select('fcm_token').lean();
     if (!user) return;
-    // TODO: send via firebase-admin using user.fcm_token, and WhatsApp via provider API
-    if (process.env.NODE_ENV !== 'test') console.log(`[notify] -> ${userId}: ${title} | ${body}`, data);
+    await Notification.create({ user_id: userId, title, body, data });
+    const push = await getPush();
+    if (!push || !user.fcm_token) return;
+    await push.send({
+      token: user.fcm_token,
+      notification: { title, body },
+      data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])), // FCM needs strings
+      android: { priority: 'high' },
+    });
   } catch (err) {
     console.error('notify failed', err.message);
   }
