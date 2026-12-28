@@ -72,6 +72,9 @@ userSchema.pre(['findOneAndUpdate', 'updateOne'], async function () {
   const update = this.getUpdate();
   const data = update?.$set ?? update;
   if (data?.full_name && !data.full_name_mr) {
+    // Same name as before: keep the saved Marathi spelling (it may have been corrected by hand)
+    const current = await this.model.findOne(this.getQuery()).select('full_name full_name_mr').lean();
+    if (current?.full_name === data.full_name.trim() && current.full_name_mr) return;
     data.full_name_mr = await toMarathi(data.full_name);
   }
 });

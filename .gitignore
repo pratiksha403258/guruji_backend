@@ -4,3 +4,7 @@ uploads/
 *.log
 
 _backup_local/
+
+# Firebase service account (secret)
+firebase-key.json
+*firebase-adminsdk*.json
