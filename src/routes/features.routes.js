@@ -227,7 +227,7 @@ export default function featureRoutes() {
    *         $ref: '#/components/responses/NotFound'
    */
   r.put('/admin/gurujis/:id/commission', admin, run((q) => commission.assign(idOf(q), check(v.assignCommission, q.body).commission_id)));
-  
+
 /**
  * @openapi
  * /admin/gurujis/commission:
@@ -409,8 +409,9 @@ r.put('/admin/gurujis/commission', admin, run((q) => {
    *       404:
    *         $ref: '#/components/responses/NotFound'
    */
-  r.patch('/admin/sliders/:id', admin, run((q) => slider.update(idOf(q), check(v.updateSlider, q.body))));
-
+  r.patch('/admin/sliders/:id', admin, uploadSliderImage, run((q) =>
+  slider.update(idOf(q), check(v.updateSlider, q.body), q.file)));
+  
   /**
    * @swagger
    * /admin/sliders/{id}:

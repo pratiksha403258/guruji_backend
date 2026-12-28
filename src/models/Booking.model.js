@@ -196,6 +196,7 @@ const bookingSchema = new Schema(
     review: {
       rating: { type: Number, min: 1, max: 5 },
       comment: { type: String, maxlength: 500 },
+      images: [String], 
       created_at: Date,
     },
   },

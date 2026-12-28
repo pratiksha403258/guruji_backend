@@ -140,6 +140,7 @@ export async function getPublicGuruji(id) {
     reviews: reviews.map((r) => ({
       rating: r.review.rating,
       comment: r.review.comment,
+       images: (r.review.images ?? []).map(storage.photoUrl),
       created_at: r.review.created_at,
       reviewer: r.user_id?.full_name ? r.user_id.full_name.split(' ')[0] : 'Devotee',
       reviewer_mr: r.user_id?.full_name_mr?.split(' ')[0] ?? null, // first name only
@@ -225,6 +226,7 @@ export async function listGurujiReviews(gurujiId, q = {}, { publicOnly = true } 
   const items = rows.map((r) => ({
     rating: r.review.rating,
     comment: r.review.comment || '',
+    images: (r.review.images ?? []).map(storage.photoUrl), 
     created_at: r.review.created_at,
     reviewer: r.user_id?.full_name ? r.user_id.full_name.split(' ')[0] : 'Devotee',
     reviewer_mr: r.user_id?.full_name_mr?.split(' ')[0] ?? null,

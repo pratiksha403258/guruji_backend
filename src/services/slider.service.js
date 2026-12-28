@@ -30,12 +30,24 @@ export async function create(body, file) {
   return view(doc.toObject());
 }
 
-export async function update(id, body) {
+export async function update(id, body, file) {
   const doc = await Slider.findById(id);
   if (!doc) throw ApiError.notFound('Slider not found');
+
   for (const k of ['title', 'link', 'sort_order', 'is_active']) if (body[k] !== undefined) doc[k] = body[k];
   if (doc.isModified('is_active') && doc.is_active) await assertRoom(doc.placement, doc._id);
+
+  const oldImage = doc.image;
+  if (file) {
+    const rule = PLACEMENTS[doc.placement];
+    const { width, height } = await sharp(file.buffer).metadata();
+    if (Math.abs(width / height - rule.ratio) / rule.ratio > 0.02)
+      throw ApiError.badRequest(`Image must be ${rule.label}, got ${width}x${height}`);
+    doc.image = await storage.savePhoto(file);
+  }
+
   await doc.save();
+  if (file) await storage.removePhoto(oldImage);
   return view(doc.toObject());
 }
 
