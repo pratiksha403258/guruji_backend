@@ -53,3 +53,4 @@ export const updateLocalitySchema = z.object({
   query: emptyObj,
   params: idParams,
 });
+export const poojaIdSchema = z.object({ body: emptyObj, query: emptyObj, params: idParams });

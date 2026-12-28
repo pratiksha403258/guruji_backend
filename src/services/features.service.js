@@ -52,16 +52,25 @@ export async function getClient(id) {
   return { ...u, bookings };
 }
 
-export async function listAdminPoojas() {
-  const [poojas, offers, used] = await Promise.all([
-    Pooja.find().sort({ 'name.en': 1 }).lean(),
-    GurujiPooja.aggregate([{ $match: { is_active: true } }, { $group: { _id: '$pooja_id', n: { $sum: 1 } } }]),
-    Booking.aggregate([{ $group: { _id: '$pooja_id', n: { $sum: 1 } } }]),
+/** Pass a query for a paginated result; call with nothing (overview) to get the full list. */
+export async function listAdminPoojas(query) {
+  const pg = query && getPagination(query);
+  const find = Pooja.find().sort({ 'name.en': 1, _id: 1 });
+  if (pg) find.skip(pg.skip).limit(pg.limit);
+
+  const [poojas, total] = await Promise.all([find.lean(), pg ? Pooja.countDocuments() : null]);
+  const ids = poojas.map((p) => p._id);
+
+  const [offers, used] = await Promise.all([
+    GurujiPooja.aggregate([{ $match: { pooja_id: { $in: ids }, is_active: true } }, { $group: { _id: '$pooja_id', n: { $sum: 1 } } }]),
+    Booking.aggregate([{ $match: { pooja_id: { $in: ids } } }, { $group: { _id: '$pooja_id', n: { $sum: 1 } } }]),
   ]);
   const map = (rows) => new Map(rows.map((r) => [String(r._id), r.n]));
   const o = map(offers);
   const b = map(used);
-  return poojas.map((p) => ({ ...p, guruji_count: o.get(String(p._id)) ?? 0, booking_count: b.get(String(p._id)) ?? 0 }));
+  const items = poojas.map((p) => ({ ...p, guruji_count: o.get(String(p._id)) ?? 0, booking_count: b.get(String(p._id)) ?? 0 }));
+
+  return pg ? paged(items, total, pg) : items;
 }
 
 export async function overview() {

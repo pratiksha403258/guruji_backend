@@ -143,6 +143,30 @@ router.post('/poojas', validate(m.createPoojaSchema), c.createPooja);
  *       200: { description: Pooja updated }
  */
 router.patch('/poojas/:id', validate(m.updatePoojaSchema), c.updatePooja);
+/**
+ * @openapi
+ * /admin/poojas/{id}:
+ *   get:
+ *     tags: [Admin]
+ *     summary: Get one pooja
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Pooja detail }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ *   delete:
+ *     tags: [Admin]
+ *     summary: Delete a pooja (booked poojas are deactivated)
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Pooja removed }
+ *       404: { $ref: '#/components/responses/NotFound' }
+ */
+router.get('/poojas/:id', validate(m.poojaIdSchema), c.getPooja);
+router.delete('/poojas/:id', validate(m.poojaIdSchema), c.deletePooja);
 
 /**
  * @openapi

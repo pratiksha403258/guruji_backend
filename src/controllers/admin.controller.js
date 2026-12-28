@@ -120,6 +120,13 @@ export const createPooja = asyncHandler(async (req, res) =>
 export const updatePooja = asyncHandler(async (req, res) =>
   ApiResponse(res, 200, await master.updatePooja(req.params.id, req.body), 'Pooja updated')
 );
+export const getPooja = asyncHandler(async (req, res) =>
+  ApiResponse(res, 200, await master.getPooja(req.params.id))
+);
+
+export const deletePooja = asyncHandler(async (req, res) =>
+  ApiResponse(res, 200, await master.deletePooja(req.params.id), 'Pooja removed')
+);
 
 export const createLocality = asyncHandler(async (req, res) =>
   ApiResponse(res, 201, await master.createLocality(req.body), 'Locality created')

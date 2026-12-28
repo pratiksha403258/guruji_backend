@@ -1,6 +1,5 @@
-
 // import mongoose from 'mongoose';
-// import { BOOKING_STATUS, PAYMENT_STATUS, SLOTS } from '../config/constants.js';
+// import { BOOKING_STATUS, PAYMENT_METHOD, PAYMENT_STATUS, SLOTS } from '../config/constants.js';
 
 // const { Schema } = mongoose;
 
@@ -39,12 +38,14 @@
 //       default: BOOKING_STATUS.PENDING_PAYMENT,
 //       index: true,
 //     },
+
 //     // true while the booking holds the slot (see partial unique index below)
 //     slot_active: { type: Boolean, default: true },
 //     lock_expires_at: { type: Date, default: null },
 //     accept_expires_at: { type: Date, default: null }, // deadline for the Guruji to accept (AWAITING_GURUJI only)
 
 //     payment: {
+//       method: { type: String, enum: Object.values(PAYMENT_METHOD), default: PAYMENT_METHOD.ONLINE }, // old bookings have none = ONLINE
 //       status: { type: String, enum: Object.values(PAYMENT_STATUS), default: PAYMENT_STATUS.CREATED },
 //       order_id: { type: String, default: null, index: true },
 //       payment_id: { type: String, default: null },
@@ -85,6 +86,7 @@
 //     review: {
 //       rating: { type: Number, min: 1, max: 5 },
 //       comment: { type: String, maxlength: 500 },
+//       images: [String], 
 //       created_at: Date,
 //     },
 //   },
@@ -106,7 +108,6 @@
 // bookingSchema.index({ guruji_id: 1, 'review.created_at': -1 });
 
 // export const Booking = mongoose.model('Booking', bookingSchema);
-
 
 
 import mongoose from 'mongoose';
@@ -150,6 +151,11 @@ const bookingSchema = new Schema(
       index: true,
     },
     // true while the booking holds the slot (see partial unique index below)
+    // requests sent to several Gurujis together: the first one to accept wins
+    group_id: { type: String },
+    group_won: Boolean,
+    auto_cancelled: { type: Boolean, default: false }, // withdrawn because another Guruji accepted
+
     slot_active: { type: Boolean, default: true },
     lock_expires_at: { type: Date, default: null },
     accept_expires_at: { type: Date, default: null }, // deadline for the Guruji to accept (AWAITING_GURUJI only)
@@ -196,7 +202,7 @@ const bookingSchema = new Schema(
     review: {
       rating: { type: Number, min: 1, max: 5 },
       comment: { type: String, maxlength: 500 },
-      images: [String], 
+      images: [String],
       created_at: Date,
     },
   },
@@ -216,5 +222,8 @@ bookingSchema.index({ status: 1, lock_expires_at: 1 });
 bookingSchema.index({ status: 1, accept_expires_at: 1 });
 bookingSchema.index({ date: 1, status: 1 });
 bookingSchema.index({ guruji_id: 1, 'review.created_at': -1 });
+
+// only one booking of a group can ever be accepted
+bookingSchema.index({ group_id: 1 }, { unique: true, partialFilterExpression: { group_won: true } });
 
 export const Booking = mongoose.model('Booking', bookingSchema);

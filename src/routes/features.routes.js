@@ -602,8 +602,8 @@ r.put('/admin/gurujis/commission', admin, run((q) => {
    *       403:
    *         $ref: '#/components/responses/Forbidden'
    */
-  r.get('/admin/all-poojas', admin, run(() => f.listAdminPoojas()));
-
+ r.get('/admin/all-poojas', admin, run((q) => f.listAdminPoojas(q.query)));
+ 
   // ═══════════════════════════════════════════════════════════════════════════
   // 4) SEARCH
   // ═══════════════════════════════════════════════════════════════════════════

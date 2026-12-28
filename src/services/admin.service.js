@@ -6,13 +6,18 @@
 // import { Locality } from '../models/Locality.model.js';
 // import { ApiError } from '../utils/ApiError.js';
 // import { KYC_STATUS, BOOKING_STATUS as S, PAYMENT_STATUS as P, ROLES } from '../config/constants.js';
-// import { todayIST } from '../utils/date.js';
+// import { todayIST, addDays } from '../utils/date.js';
+// import { Subscription } from '../models/Subscription.model.js';
 // import { getPagination, paged } from '../utils/pagination.js';
 // import { getSettings } from './settings.service.js';
 // import { signKycUrl } from '../utils/signedUrl.js';
 // import { notify } from './notification.service.js';
 // import * as storage from './storage.service.js';
 // import { commissionLookup } from './commission.service.js';
+// import crypto from 'crypto';
+// import { RefreshToken } from '../models/RefreshToken.model.js';
+
+// const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
 
 // export async function dashboard() {
 //   const today = todayIST();
@@ -34,6 +39,167 @@
 //     bookings_today: todayBookings,
 //     bookings_by_status: Object.fromEntries(byStatus.map((r) => [r._id, r.count])),
 //     revenue: { platform_fees: revenue[0]?.convenience_fees ?? 0, paid_bookings: revenue[0]?.count ?? 0 },
+//   };
+// }
+
+// // ---------------- enhanced dashboard ----------------
+// const TZ = '+05:30';
+// const PAID = [P.PAID, P.PARTIALLY_REFUNDED];
+// const CANCELLED = [S.CANCELLED_BY_USER, S.CANCELLED_BY_GURUJI, S.DENIED, S.NOT_ACCEPTED];
+
+// const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
+// const percent = (part, total) => (total ? Math.round((part / total) * 1000) / 10 : 0);
+// const sumIf = (cond, value = 1) => ({ $sum: { $cond: [cond, value, 0] } });
+// const isPaid = { $in: ['$payment.status', PAID] };
+
+// /** Total / active / inactive / new users of one role */
+// async function userStats(role, range) {
+//   const [total, inactive, added] = await Promise.all([
+//     User.countDocuments({ role }),
+//     User.countDocuments({ role, is_active: false }),
+//     User.countDocuments({ role, createdAt: range }),
+//   ]);
+//   return { total, active: total - inactive, inactive, new_in_period: added };
+// }
+
+// /** Booking numbers for bookings CREATED in the range (unpaid expired holds are left out) */
+// async function bookingStats(range) {
+//   const [r] = await Booking.aggregate([
+//     { $match: { createdAt: range, status: { $nin: [S.PENDING_PAYMENT, S.EXPIRED] } } },
+//     {
+//       $group: {
+//         _id: null,
+//         total: { $sum: 1 },
+//         completed: sumIf({ $eq: ['$status', S.COMPLETED] }),
+//         cancelled: sumIf({ $in: ['$status', CANCELLED] }),
+//         completed_value: sumIf({ $eq: ['$status', S.COMPLETED] }, '$price_snapshot.dakshina'),
+//         platform_fees: sumIf(isPaid, '$price_snapshot.convenience_fee'),
+//         refunded: { $sum: '$payment.refunded_amount' },
+//         cod: sumIf({ $eq: ['$payment.method', 'COD'] }),
+//       },
+//     },
+//   ]);
+//   const { total = 0, completed = 0, cancelled = 0, completed_value = 0, platform_fees = 0, refunded = 0, cod = 0 } = r ?? {};
+//   return {
+//     total,
+//     completed,
+//     cancelled,
+//     completion_rate: percent(completed, total),
+//     cancellation_rate: percent(cancelled, total),
+//     completed_value,
+//     platform_fees,
+//     refunded,
+//     cod,
+//     online: total - cod,
+//   };
+// }
+
+// /** Top 5 by number of completed bookings in the range */
+// const top = (range, field, collection, nameField) =>
+//   Booking.aggregate([
+//     { $match: { createdAt: range, status: S.COMPLETED } },
+//     { $group: { _id: `$${field}`, bookings: { $sum: 1 }, value: { $sum: '$price_snapshot.dakshina' } } },
+//     { $sort: { bookings: -1, value: -1 } },
+//     { $limit: 5 },
+//     { $lookup: { from: collection, localField: '_id', foreignField: '_id', as: 'ref' } },
+//     { $project: { _id: 0, id: '$_id', name: { $first: `$ref.${nameField}` }, bookings: 1, value: 1 } },
+//   ]);
+
+// /** GET /admin/dashboard?from=YYYY-MM-DD&to=YYYY-MM-DD  (default: last 30 days) */
+// export async function enhancedDashboard(query = {}) {
+//   const to = query.to || todayIST();
+//   if (!isDate(to)) throw ApiError.badRequest('to must be YYYY-MM-DD');
+//   const from = query.from || addDays(to, -29);
+//   if (!isDate(from) || from > to) throw ApiError.badRequest('from must be YYYY-MM-DD and not after to');
+
+//   const start = new Date(`${from}T00:00:00${TZ}`);
+//   const end = new Date(`${to}T23:59:59.999${TZ}`);
+//   const range = { $gte: start, $lte: end };
+
+//   // previous period of the same length, for comparison
+//   const length = end - start + 1;
+//   const previousRange = { $gte: new Date(start - length), $lte: new Date(end - length) };
+
+//   const now = new Date();
+//   const nextWeek = new Date(now.getTime() + 7 * 86400000);
+
+//   const [basic, families, gurujis, current, previous, trend, topGurujis, topPoojas, topLocalities, kyc, featured, ratings, subs, actions] =
+//     await Promise.all([
+//       dashboard(),
+//       userStats(ROLES.USER, range),
+//       userStats(ROLES.GURUJI, range),
+//       bookingStats(range),
+//       bookingStats(previousRange),
+//       Booking.aggregate([
+//         { $match: { createdAt: range, status: { $nin: [S.PENDING_PAYMENT, S.EXPIRED] } } },
+//         {
+//           $group: {
+//             _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: TZ } },
+//             bookings: { $sum: 1 },
+//             platform_fees: sumIf(isPaid, '$price_snapshot.convenience_fee'),
+//           },
+//         },
+//         { $sort: { _id: 1 } },
+//       ]),
+//       top(range, 'guruji_id', 'users', 'full_name'),
+//       top(range, 'pooja_id', 'poojas', 'name'),
+//       top(range, 'locality_id', 'localities', 'name'),
+//       GurujiProfile.aggregate([{ $group: { _id: '$kyc_status', count: { $sum: 1 } } }]),
+//       GurujiProfile.countDocuments({ is_featured: true }),
+//       GurujiProfile.aggregate([{ $group: { _id: null, sum: { $sum: '$rating_sum' }, count: { $sum: '$rating_count' } } }]),
+//       Subscription.aggregate([
+//         { $match: { status: 'PAID', 'payment.paid_at': range } },
+//         { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: '$plan.price' } } },
+//       ]),
+//       Promise.all([
+//         GurujiProfile.countDocuments({ kyc_status: KYC_STATUS.PENDING, 'kyc.submitted_at': { $ne: null } }),
+//         Booking.countDocuments({ needs_reassignment: true }),
+//         Booking.countDocuments({ 'payment.refund_failed': true }),
+//         Booking.countDocuments({ status: S.AWAITING_GURUJI }),
+//         GurujiProfile.countDocuments({ subscription_expires_at: { $gte: now, $lte: nextWeek } }),
+//         Booking.countDocuments({ 'review.rating': { $lte: 2 }, 'review.created_at': range }),
+//       ]),
+//     ]);
+
+//   // fill days with no bookings so charts have no gaps (limited to one year)
+//   const byDay = new Map(trend.map((t) => [t._id, t]));
+//   const daily = [];
+//   for (let d = from; d <= to && daily.length < 366; d = addDays(d, 1)) {
+//     daily.push({ date: d, bookings: byDay.get(d)?.bookings ?? 0, platform_fees: byDay.get(d)?.platform_fees ?? 0 });
+//   }
+
+//   const change = (key) => (previous[key] ? percent(current[key] - previous[key], previous[key]) : null);
+//   const [pendingKyc, reassign, refundFailed, awaiting, expiringSoon, lowReviews] = actions;
+
+//   return {
+//     ...basic, // existing fields are unchanged (all-time numbers)
+//     period: { from, to },
+//     users: { families, gurujis },
+//     guruji_details: {
+//       kyc: Object.fromEntries(kyc.map((k) => [k._id, k.count])),
+//       featured,
+//       average_rating: ratings[0]?.count ? Math.round((ratings[0].sum / ratings[0].count) * 100) / 100 : 0,
+//       total_reviews: ratings[0]?.count ?? 0,
+//     },
+//     period_bookings: current,
+//     change_percent: {
+//       bookings: change('total'),
+//       completed: change('completed'),
+//       platform_fees: change('platform_fees'),
+//     },
+//     subscriptions: { sold: subs[0]?.count ?? 0, revenue: subs[0]?.amount ?? 0 },
+//     daily_trend: daily,
+//     top_gurujis: topGurujis,
+//     top_poojas: topPoojas,
+//     top_localities: topLocalities,
+//     action_items: {
+//       pending_kyc: pendingKyc,
+//       needs_reassignment: reassign,
+//       failed_refunds: refundFailed,
+//       awaiting_guruji: awaiting,
+//       subscriptions_expiring_7_days: expiringSoon,
+//       low_rating_reviews: lowReviews,
+//     },
 //   };
 // }
 
@@ -70,10 +236,10 @@
 //   );
 //   const [out] = await User.aggregate(pipeline);
 //   const total = out?.total?.[0]?.n ?? 0;
+
 //   const commissionOf = await commissionLookup();
 
 //   return paged(
-
 //     (out?.items ?? []).map((u) => ({
 //       id: u._id,
 //       full_name: u.full_name ?? null,
@@ -89,7 +255,6 @@
 //       submitted_at: u.profile?.kyc?.submitted_at ?? null,
 //       commission: commissionOf(u.commission_id),
 //       registered_at: u.createdAt,
-
 //     })),
 //     total,
 //     pg
@@ -287,6 +452,7 @@
 //       payment: { method: b.payment.method || 'ONLINE', status: b.payment.status, refunded_amount: b.payment.refunded_amount, refund_failed: b.payment.refund_failed || undefined },
 //       needs_reassignment: b.needs_reassignment,
 //       cancel_reason: b.cancel_reason,
+      
 //       created_at: b.createdAt,
 //     })),
 //     total,
@@ -593,6 +759,13 @@ function kycDocuments(kyc) {
   return docs;
 }
 
+const reviewView = (r) => ({
+  rating: r.rating,
+  comment: r.comment ?? '',
+  images: (r.images ?? []).map(storage.photoUrl),
+  created_at: r.created_at,
+});
+
 export async function getGuruji(id) {
   const [user, profile, offers] = await Promise.all([
     User.findOne({ _id: id, role: ROLES.GURUJI }).select('full_name phone is_active createdAt kyc_status').lean(),
@@ -600,6 +773,12 @@ export async function getGuruji(id) {
     GurujiPooja.find({ guruji_id: id }).populate('pooja_id', 'name').lean(),
   ]);
   if (!user) throw ApiError.notFound('Guruji not found');
+  const reviews = await Booking.find({ guruji_id: id, 'review.rating': { $exists: true } })
+    .sort({ 'review.created_at': -1 })
+    .limit(20)
+    .select('review user_id')
+    .populate('user_id', 'full_name')
+    .lean();
   const kyc = profile?.kyc ?? {};
   return {
     id: user._id,
@@ -638,6 +817,11 @@ export async function getGuruji(id) {
       rating_count: profile?.rating_count ?? 0,
       total_poojas_completed: profile?.total_poojas_completed ?? 0,
     },
+    reviews: reviews.map((r) => ({
+      booking_id: r._id,
+      reviewer: r.user_id?.full_name ?? null,
+      ...reviewView(r.review),
+    })),
   };
 }
 
@@ -768,6 +952,7 @@ export async function listBookings({ status, date, guruji_id, needs_reassignment
       payment: { method: b.payment.method || 'ONLINE', status: b.payment.status, refunded_amount: b.payment.refunded_amount, refund_failed: b.payment.refund_failed || undefined },
       needs_reassignment: b.needs_reassignment,
       cancel_reason: b.cancel_reason,
+      review: b.review?.rating ? reviewView(b.review) : null,
       created_at: b.createdAt,
     })),
     total,

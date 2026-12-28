@@ -3,6 +3,8 @@ import { Pooja } from '../models/Pooja.model.js';
 import { Locality } from '../models/Locality.model.js';
 import { ApiError } from '../utils/ApiError.js';
 import { containsRx, exactRx, prefixRx } from '../utils/regex.js';
+import { GurujiPooja } from '../models/GurujiPooja.model.js';
+import { Booking } from '../models/Booking.model.js';
 
 /** ?q= matches the name (English or Marathi) or the pincode; ?pincode= matches the start of the pincode */
 export function listLocalities({ q, pincode } = {}) {
@@ -60,3 +62,19 @@ export const updateLocality = async (id, patch) => {
   if (!doc) throw ApiError.notFound('Locality not found');
   return doc;
 };
+export async function getPooja(id) {
+  const doc = await Pooja.findById(id).lean();
+  if (!doc) throw ApiError.notFound('Pooja not found');
+  return doc;
+}
+
+/** A booked pooja is only deactivated, so booking history stays intact. */
+export async function deletePooja(id) {
+  await getPooja(id);
+  if (await Booking.exists({ pooja_id: id })) {
+    await Pooja.updateOne({ _id: id }, { $set: { is_active: false } });
+    return { id, deleted: false, deactivated: true };
+  }
+  await Promise.all([GurujiPooja.deleteMany({ pooja_id: id }), Pooja.deleteOne({ _id: id })]);
+  return { id, deleted: true, deactivated: false };
+}
