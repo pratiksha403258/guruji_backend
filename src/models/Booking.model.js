@@ -124,8 +124,8 @@ const bookingSchema = new Schema(
 
     date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
     slot: { type: String, enum: Object.values(SLOTS), required: true },
+    time: { type: String, required: true, trim: true },
     with_samagri: { type: Boolean, required: true },
-
     address: {
       line: { type: String, required: true, trim: true, maxlength: 300 },
       landmark: { type: String, default: '', trim: true, maxlength: 120 },

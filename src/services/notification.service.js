@@ -32,6 +32,11 @@ export async function notify(userId, { title, body, data = {} }) {
     if (DEAD_TOKEN.includes(err.code)) {
       await User.updateOne({ _id: userId, fcm_token: token }, { $set: { fcm_token: null } });
     }
-    console.error('notify failed', err.code || err.message);
+    console.error('notify failed', err.code, err.message, {
+      userId: String(userId),
+      tokenStart: token?.slice(0, 15),
+      tokenLength: token?.length,
+      dataKeys: Object.keys(data),
+    });
   }
 }

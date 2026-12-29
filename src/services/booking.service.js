@@ -1151,7 +1151,7 @@ const loadMine = async (id, userId, select = '') => {
 
 // ---------------------------------------------------------------- create
 export async function createBooking(user, body, group_id) {
-  const { guruji_id, pooja_id, locality_id, date, slot, with_samagri, address, notes, pay_advance } = body;
+  const { guruji_id, pooja_id, locality_id, date, slot, time, with_samagri, address, notes, pay_advance } = body;
 
   assertDateBookable(date);
   if (slotTooSoon(date, slot))
@@ -1203,6 +1203,7 @@ export async function createBooking(user, body, group_id) {
       locality_id,
       date,
       slot,
+      time,
       with_samagri,
       address,
       notes,
@@ -1495,6 +1496,7 @@ function listItem(b, viewerIsGuruji) {
     status: b.status,
     date: b.date,
     slot: b.slot,
+    time: b.time,
     with_samagri: b.with_samagri,
     pooja: b.pooja_id && { id: b.pooja_id._id, name: b.pooja_id.name },
     locality: b.locality_id && { id: b.locality_id._id, name: b.locality_id.name },
@@ -1555,6 +1557,7 @@ export async function serializeDetail(booking, viewer) {
     status: b.status,
     date: b.date,
     slot: b.slot,
+    time: b.time,
     with_samagri: b.with_samagri,
     notes: b.notes,
     pooja: { id: b.pooja_id._id, name: b.pooja_id.name, samagri_items: b.with_samagri ? undefined : b.pooja_id.samagri_items },

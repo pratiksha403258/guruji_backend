@@ -168,7 +168,8 @@ export async function submitKyc(userId, files) {
 export async function listMyPoojas(userId) {
   const rows = await GurujiPooja.find({ guruji_id: userId }).populate('pooja_id', 'name category icon_url is_active is_custom').lean();
   return rows
-    .filter((r) => r.pooja_id)
+    // hide deleted custom poojas (kept in the database for booking history)
+    .filter((r) => r.pooja_id && !(r.pooja_id.is_custom && !r.pooja_id.is_active))
     .map((r) => ({
       pooja_id: r.pooja_id._id,
       name: r.pooja_id.name,

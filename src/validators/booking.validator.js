@@ -114,6 +114,8 @@ export const createBookingSchema = z.object({
     locality_id: objectId,
     date: dateStr,
     slot: z.enum(Object.values(SLOTS)),
+    time: z.string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Time must be in HH:mm format"),
     with_samagri: z.boolean(),
     address: z.object({
       line: z.string().trim().min(5, 'Enter the full address').max(300),
