@@ -3,8 +3,8 @@ import { Slider, PLACEMENTS } from '../models/Slider.model.js';
 import { ApiError } from '../utils/ApiError.js';
 import * as storage from './storage.service.js';
 
-const view = (s) => ({ ...s, image_url: storage.photoUrl(s.image), ratio: PLACEMENTS[s.placement].label });
-
+// const view = (s) => ({ ...s, image_url: storage.photoUrl(s.image), ratio: PLACEMENTS[s.placement].label });
+const view = (s) => ({ ...s, image_url: storage.photoUrl(s.image) });
 export async function list({ placement } = {}, { publicOnly = true } = {}) {
   const filter = { ...(placement && { placement }), ...(publicOnly && { is_active: true }) };
   const rows = await Slider.find(filter).sort({ placement: 1, sort_order: 1 }).lean();

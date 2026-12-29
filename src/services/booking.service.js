@@ -1563,7 +1563,8 @@ export async function serializeDetail(booking, viewer) {
       id: other._id,
       full_name: other.full_name ?? null,
       full_name_mr: other.full_name_mr ?? null,
-      phone: active ? other.phone : undefined, // phone only while the booking is live
+      // phone: active ? other.phone : undefined, // phone only while the booking is live
+      phone: active || (viewerIsGuruji && b.status === S.COMPLETED) ? other.phone : undefined,
     },
     price_snapshot: b.price_snapshot,
     payment: {
