@@ -1,35 +1,3 @@
-// import mongoose from 'mongoose';
-// import { ROLES, LANGUAGES, KYC_STATUS } from '../config/constants.js';
-
-// const userSchema = new mongoose.Schema(
-//   {
-//     phone: {
-//       type: String,
-//       required: true,
-//       unique: true,
-//       trim: true,
-//       match: /^\+91[6-9]\d{9}$/,
-//     },
-//     role: { type: String, enum: Object.values(ROLES), required: true, index: true },
-//     full_name: { type: String, default: null, trim: true, maxlength: 80 },
-//     full_name_mr: { type: String, default: null, trim: true, maxlength: 80 },
-//     pref_lang: { type: String, enum: Object.values(LANGUAGES), default: LANGUAGES.EN },
-//     fcm_token: { type: String, default: null },
-//     is_active: { type: Boolean, default: true },
-//     last_login_at: { type: Date, default: null },
-
-//     // Guruji quick-access flags (full profile lives in GurujiProfile)
-//     kyc_status: { type: String, enum: Object.values(KYC_STATUS), default: undefined },
-//     profile_completed: { type: Boolean, default: false },
-//   },
-//   { timestamps: true }
-// );
-
-// userSchema.index({ role: 1, createdAt: -1 });
-
-// export const User = mongoose.model('User', userSchema);
-
-
 import mongoose from 'mongoose';
 import { toMarathi } from '../utils/transliterate.js';
 import { ROLES, LANGUAGES, KYC_STATUS } from '../config/constants.js';
@@ -54,11 +22,27 @@ const userSchema = new mongoose.Schema(
     // Guruji quick-access flags (full profile lives in GurujiProfile)
     kyc_status: { type: String, enum: Object.values(KYC_STATUS), default: undefined },
     profile_completed: { type: Boolean, default: false },
+
+    // ── New: Guruji plan selected at KYC / registration ──
+    // FREE = 3-month trial, BASIC = paid basic, FEATURED = paid featured top listing
+    kyc_plan: {
+      code: { type: String, enum: ['FREE', 'BASIC', 'FEATURED', null], default: null },
+      starts_at: { type: Date, default: null },
+      expires_at: { type: Date, default: null },
+    },
+
+    // ── New: Commission assigned to this Guruji ──
+    commission_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Commission', default: null },
+
+    // ── New: Multi-date blocks for calendar (e.g. 2nd to 6th unavailable) ──
+    blocked_dates: [{ type: Date }],
   },
   { timestamps: true }
 );
 
 userSchema.index({ role: 1, createdAt: -1 });
+userSchema.index({ commission_id: 1 });
+userSchema.index({ 'kyc_plan.expires_at': 1 });
 
 // Fill full_name_mr automatically whenever the English name changes
 userSchema.pre('save', async function () {

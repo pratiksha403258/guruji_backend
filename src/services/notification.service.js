@@ -1,30 +1,19 @@
 import { User } from '../models/User.model.js';
-import { messaging } from '../config/firebase.js';
 import { indianDatesInText } from '../utils/date.js';
 
-const DEAD_TOKEN = ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'];
-
-/** Push hook for every business event. A failure here never breaks the API call. */
+/**
+ * Push / WhatsApp hook. Every business event calls notify(); plug FCM + WhatsApp in here later.
+ * Failures must never break the API call that triggered them.
+ */
 export async function notify(userId, { title, body, data = {} }) {
   title = indianDatesInText(title);
   body = indianDatesInText(body);
   let token;
   try {
-    const user = await User.findById(userId).select('fcm_token').lean();
-    token = user?.fcm_token;
-    if (!token || !messaging) {
-      console.log(`[notify skipped] ${userId}: ${title} (${token ? 'firebase off' : 'no fcm_token'})`);
-      return;
-    }
-    await messaging.send({
-      token,
-      notification: { title, body },
-      // FCM data values must all be strings
-      data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])),
-      android: { priority: 'high', notification: { channelId: 'bookings', sound: 'default' } },
-      apns: { payload: { aps: { sound: 'default' } } },
-    });
-    console.log(`[notify sent] ${userId}: ${title}`);
+    const user = await User.findById(userId).select('fcm_token phone').lean();
+    if (!user) return;
+    // TODO: send via firebase-admin using user.fcm_token, and WhatsApp via provider API
+    if (process.env.NODE_ENV !== 'test') console.log(`[notify] -> ${userId}: ${title} | ${body}`, data);
   } catch (err) {
     if (DEAD_TOKEN.includes(err.code)) {
       await User.updateOne({ _id: userId, fcm_token: token }, { $set: { fcm_token: null } });

@@ -31,6 +31,12 @@ export const publicUser = (user) => ({
   full_name_mr: user.full_name_mr,
   pref_lang: user.pref_lang,
   kyc_status: user.kyc_status ?? null,
+  // ── KYC plan selected by Guruji (free 3 months / basic / featured) ──
+  kyc_plan: user.kyc_plan ?? null,
+  // ── Commission assigned to this Guruji (if any) ──
+  commission_id: user.commission_id ?? null,
+  profile_completed: user.profile_completed ?? false,
+  is_active: user.is_active,
 });
 
 /** Issue an access + refresh pair and store the refresh token hash */
@@ -45,7 +51,7 @@ async function issueTokens(user, meta = {}) {
     token_hash: hashToken(refresh_token),
     user_agent: meta.userAgent || null,
     ip: meta.ip || null,
-    expires_at: new Date(exp * 1000), // follows JWT_REFRESH_EXPIRES
+    expires_at: new Date(exp * 1000), // follows JWT_REFRESH_EXPIRES (now 90d)
   });
   return { access_token, refresh_token };
 }
@@ -67,8 +73,26 @@ export async function loginOrRegister({ phone: rawPhone, role, fcm_token, meta =
 
   if (!user) {
     isNewUser = true;
-    const createPayload = { phone, role, fcm_token: fcm_token || null, last_login_at: new Date() };
-    if (role === ROLES.GURUJI) createPayload.kyc_status = KYC_STATUS.PENDING;
+    const createPayload = {
+      phone,
+      role,
+      fcm_token: fcm_token || null,
+      last_login_at: new Date(),
+    };
+
+    if (role === ROLES.GURUJI) {
+      createPayload.kyc_status = KYC_STATUS.PENDING;
+      // Default free 3-month trial at registration; can be changed when submitting KYC
+      const now = new Date();
+      const trialEnd = new Date(now);
+      trialEnd.setMonth(trialEnd.getMonth() + 3);
+      createPayload.kyc_plan = {
+        code: 'FREE',
+        starts_at: now,
+        expires_at: trialEnd,
+      };
+    }
+
     try {
       user = await User.create(createPayload);
     } catch (err) {
@@ -110,6 +134,12 @@ export async function rotateRefreshToken({ refresh_token, meta = {} }) {
     throw ApiError.unauthorized('Refresh token reused. Please log in again');
   }
 
+  // Hard expiry check (belt + suspenders; TTL index cleans up later)
+  if (record.expires_at && record.expires_at.getTime() < Date.now()) {
+    await RefreshToken.updateOne({ _id: record._id }, { is_revoked: true });
+    throw ApiError.unauthorized('Refresh token expired. Please log in again');
+  }
+
   const user = await User.findById(decoded.sub);
   if (!user || !user.is_active) throw ApiError.unauthorized('User not found');
 
@@ -120,10 +150,30 @@ export async function rotateRefreshToken({ refresh_token, meta = {} }) {
   );
   if (!revoked) throw ApiError.unauthorized('Refresh token already used');
 
-  return issueTokens(user, meta);
+  // Sliding session: keep the user logged in by issuing a fresh pair on every rotation.
+  // The new refresh token gets a full 90-day TTL (JWT_REFRESH_EXPIRES), so as long as the
+  // app refreshes at least once every 90 days the user never has to log in again.
+  const tokens = await issueTokens(user, meta);
+
+  return {
+    ...tokens,
+    user: publicUser(user),
+    profile_completion: computeProfileCompletion(user),
+  };
 }
 
 export async function logout({ refresh_token, userId }) {
   if (!refresh_token) return;
-  await RefreshToken.updateOne({ token_hash: hashToken(refresh_token), user_id: userId }, { is_revoked: true });
+  await RefreshToken.updateOne(
+    { token_hash: hashToken(refresh_token), user_id: userId },
+    { is_revoked: true }
+  );
+}
+
+/**
+ * Revoke ALL sessions for a user (e.g. on password reset, suspicious activity,
+ * or when admin deactivates an account).
+ */
+export async function logoutAll(userId) {
+  await RefreshToken.updateMany({ user_id: userId, is_revoked: false }, { is_revoked: true });
 }
