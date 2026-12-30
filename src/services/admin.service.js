@@ -530,6 +530,14 @@ export async function listGurujis({ kyc_status, q, ...rest }) {
       photo_url: storage.photoUrl(u.profile?.photo),
       submitted_at: u.profile?.kyc?.submitted_at ?? null,
       commission: commissionOf(u.commission_id),
+      subscription: u.profile?.active_subscription?.plan_code
+        ? {
+            plan_code: u.profile.active_subscription.plan_code,
+            plan_name: u.profile.active_subscription.plan_name,
+            is_active: new Date(u.profile.subscription_expires_at) > new Date(),
+            expires_at: u.profile.subscription_expires_at,
+          }
+        : null,
       registered_at: u.createdAt,
     })),
     total,
